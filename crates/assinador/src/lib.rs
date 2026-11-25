@@ -10,7 +10,7 @@ pub mod port;
 pub mod signer;
 
 pub use adapter::VidaasSigningAdapter;
-pub use client::VidaasClient;
+pub use client::{TokenGrant, VidaasClient};
 pub use dispatcher::SigningDispatcher;
 pub use config::VidaasConfig;
 pub use error::SigningError;

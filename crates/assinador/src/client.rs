@@ -33,6 +33,22 @@ struct TokenResponse {
     #[allow(dead_code)]
     token_type: String,
     expires_in: u32,
+    #[serde(default)]
+    authorized_identification_type: Option<String>,
+    #[serde(default)]
+    authorized_identification: Option<String>,
+}
+
+/// Resultado do exchange: access token + titular do certificado aprovado.
+#[derive(Clone, Debug)]
+pub struct TokenGrant {
+    pub access_token: String,
+    /// Validade em segundos.
+    pub expires_in: u32,
+    /// `authorized_identification_type`: `"CPF"` ou `"CNPJ"`, se o PSC informou.
+    pub holder_document_type: Option<String>,
+    /// `authorized_identification`: CPF/CNPJ do titular, só dígitos, se o PSC informou.
+    pub holder_document: Option<String>,
 }
 
 #[derive(Deserialize, Serialize, Clone, Debug)]
@@ -228,6 +244,19 @@ impl VidaasClient {
         code: &str,
         verifier: &str,
     ) -> Result<(String, u32), SigningError> {
+        let grant = self.exchange_grant(code, verifier).await?;
+        Ok((grant.access_token, grant.expires_in))
+    }
+
+    /// Como [`exchange_code`](Self::exchange_code), mas devolve também o titular
+    /// do certificado (`authorized_identification`). Use-o para conferir que o
+    /// certificado aprovado pertence a quem você espera — o PKCE sozinho não
+    /// amarra o token a um CPF.
+    pub async fn exchange_grant(
+        &self,
+        code: &str,
+        verifier: &str,
+    ) -> Result<TokenGrant, SigningError> {
         let response = self
             .client
             .post(format!("{}/v0/oauth/token", self.config.base_url))
@@ -260,7 +289,12 @@ impl VidaasClient {
             .json()
             .await
             .map_err(|_| SigningError::BadRequest("Invalid token response format".to_string()))?;
-        Ok((token.access_token, token.expires_in))
+        Ok(TokenGrant {
+            access_token: token.access_token,
+            expires_in: token.expires_in,
+            holder_document_type: token.authorized_identification_type,
+            holder_document: token.authorized_identification,
+        })
     }
 
     /// Assina um lote de documentos. O `user_token` deve ter sido obtido pelo
@@ -408,6 +442,43 @@ mod tests {
         let (token, expires) = client.exchange_code("code", "verifier").await.unwrap();
         assert_eq!(token, "at");
         assert_eq!(expires, 604800);
+    }
+
+    #[tokio::test]
+    async fn exchange_grant_exposes_certificate_holder() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v0/oauth/token"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "access_token": "at", "token_type": "Bearer", "expires_in": 604800,
+                "authorized_identification_type": "CPF",
+                "authorized_identification": "00011122233"
+            })))
+            .mount(&server)
+            .await;
+
+        let client = VidaasClient::new(config_for(&server));
+        let grant = client.exchange_grant("code", "verifier").await.unwrap();
+        assert_eq!(grant.access_token, "at");
+        assert_eq!(grant.expires_in, 604800);
+        assert_eq!(grant.holder_document_type.as_deref(), Some("CPF"));
+        assert_eq!(grant.holder_document.as_deref(), Some("00011122233"));
+    }
+
+    #[tokio::test]
+    async fn exchange_grant_tolerates_missing_holder() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v0/oauth/token"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "access_token": "at", "token_type": "Bearer", "expires_in": 60
+            })))
+            .mount(&server)
+            .await;
+
+        let client = VidaasClient::new(config_for(&server));
+        let grant = client.exchange_grant("code", "verifier").await.unwrap();
+        assert_eq!(grant.holder_document, None);
     }
 
     #[tokio::test]
