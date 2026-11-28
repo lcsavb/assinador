@@ -1,4 +1,4 @@
-//! Assinatura digital de PDFs via VIDaaS (ICP-Brasil).
+//! Assinatura digital de PDFs via VIDaaS e SafeWeb (ICP-Brasil).
 
 pub mod adapter;
 pub mod client;
@@ -7,6 +7,7 @@ pub mod dispatcher;
 pub mod error;
 pub mod pkce;
 pub mod port;
+pub mod safeweb;
 pub mod signer;
 
 pub use adapter::VidaasSigningAdapter;
@@ -15,5 +16,6 @@ pub use dispatcher::SigningDispatcher;
 pub use config::VidaasConfig;
 pub use error::SigningError;
 pub use pkce::generate_code_verifier;
+pub use safeweb::{CaAuthorization, CaCallback, CaOutcome, SafeWebConfig, SafeWebSigner};
 pub use port::{DocumentSigningError, DocumentSigningPort, SignedDocument, UnsignedDocument};
 pub use signer::{AccessToken, Approval, PushAuthorization, VidaasSigner};

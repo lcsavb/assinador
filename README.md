@@ -1,13 +1,16 @@
 # assinador
 
-Assinatura digital de PDFs via **VIDaaS** (ICP-Brasil).
+Assinatura digital de PDFs via **VIDaaS** ou **SafeWeb** (ICP-Brasil).
 
 - `crates/assinador` — biblioteca Rust (`VidaasSigner`).
 - `crates/assinador-server` — microserviço HTTP que expõe a assinatura para
   **qualquer linguagem** (você fala HTTP/JSON, não Rust).
 
-Como a assinatura exige aprovação do usuário no app VIDaaS do celular, o fluxo
-tem 4 passos: **iniciar → aprovar no celular → obter token → assinar**.
+Como a assinatura exige aprovação do usuário no app do celular (VIDaaS ou
+SafeID), o fluxo tem 4 passos: **iniciar → aprovar no celular → obter token →
+assinar**. O servidor sobe com os provedores cujas variáveis de ambiente
+estiverem definidas (um ou os dois). O passo a passo abaixo é o da VIDaaS; o
+da SafeWeb está em [Assinando com SafeWeb](#assinando-com-safeweb).
 
 ---
 
@@ -130,9 +133,71 @@ Pontos importantes:
 > ⚠️ No passo 3, troque o **`authorization_token`** que veio do *poll* (passo 2) —
 > não o `code` do passo 1 (esse só serve para consultar a aprovação).
 
+Um provedor com configuração **parcial** (ex.: `SAFEWEB_CLIENT_ID` sem
+`SAFEWEB_CALLBACK_URL`) impede o servidor de subir, em vez de desligá-lo em
+silêncio. Com `ASSINADOR_API_TOKEN` definido, envie
+`Authorization: Bearer <token>` em todas as chamadas.
+
+`/v1/sign` aceita `provider` (`"vidaas"`, padrão, ou `"safeweb"`). Um provedor
+sem variáveis configuradas responde 400 `provider_not_configured`.
+
 Erros voltam como `{ "error": "...", "detail": "..." }` com o status HTTP
 adequado (400 entrada inválida, 401 não autorizado, 422 PDF assinado inválido,
 502 VIDaaS indisponível). Há também `GET /health`.
+
+---
+
+## Assinando com SafeWeb
+
+Usa o fluxo de **Certificado de Atributo** da SafeWeb PSC: o titular aprova no
+app **SafeID** e a SafeWeb **chama de volta** o assinador (não há poll do lado
+dela). O assinador guarda o resultado em memória por 10 minutos e você consulta
+por poll, como na VIDaaS.
+
+> ⚠️ O `SAFEWEB_CALLBACK_URL` precisa ser **público** (a SafeWeb chama de fora)
+> e **pré-cadastrado** na aplicação em https://admin-safeid.safeweb.com.br.
+> Aponte-o para `https://<seu-assinador>/v1/safeweb/callback`. Rodando em
+> `localhost`, use um túnel (ngrok, cloudflared).
+>
+> Como o estado fica em memória, rode **uma instância só**; um restart descarta
+> autorizações pendentes (é só disparar outro push).
+
+| Passo | Requisição | Resposta |
+|---|---|---|
+| 1 | `POST /v1/safeweb/auth/start` `{cpf}` | `{state, push_dispatched}` |
+| — | *(SafeWeb → `POST /v1/safeweb/callback`)* | |
+| 2 | `GET /v1/safeweb/auth/poll?state=...` | `{status:"pending"}`, `{status:"approved", identifier_ca, expiration_date, serial_number}`, `{status:"denied", reason}` ou `{status:"expired"}` |
+| 3 | `POST /v1/safeweb/auth/exchange` `{cpf, identifier_ca, cert_password, lifetime?}` | `{access_token, expires_in}` |
+| 4 | `POST /v1/sign` `{provider:"safeweb", access_token, documents:[...]}` | `{signed:[{id, pdf_base64}]}` |
+
+- `push_dispatched: false` significa que a SafeWeb aceitou o pedido mas não
+  enviou push — em geral o CPF não tem dispositivo SafeID cadastrado.
+- `cert_password` é a senha do certificado em nuvem; o assinador não a guarda.
+- `lifetime` é a validade do token em segundos (padrão e máximo para pessoa
+  física: 7 dias). O `identifier_ca` vale até `expiration_date` (por padrão, a
+  validade do certificado): guarde-o e repita só o passo 3 quando o token
+  expirar, sem novo push.
+- A assinatura é PAdES AD-RB sem carimbo visível, um documento por vez.
+- O resultado do callback é entregue **uma vez** no poll; depois o `state`
+  responde `expired`. Um segundo callback para o mesmo `state` é ignorado.
+- Há um limite de autorizações simultâneas; acima dele, o *start* responde
+  429 `too_many_pending`.
+
+```python
+r = requests.post(f"{BASE}/v1/safeweb/auth/start", json={"cpf": CPF}).json()
+state = r["state"]
+print("Aprove no app SafeID do seu celular...")
+while (r := requests.get(f"{BASE}/v1/safeweb/auth/poll", params={"state": state}).json())["status"] == "pending":
+    time.sleep(3)
+assert r["status"] == "approved", r
+token = requests.post(f"{BASE}/v1/safeweb/auth/exchange", json={
+    "cpf": CPF, "identifier_ca": r["identifier_ca"], "cert_password": SENHA_CERT,
+}).json()["access_token"]
+r = requests.post(f"{BASE}/v1/sign", json={
+    "provider": "safeweb", "access_token": token,
+    "documents": [{"id": "doc-1", "alias": "contrato", "pdf_base64": pdf_b64}],
+}).json()
+```
 
 ---
 
@@ -184,9 +249,14 @@ Resposta:
 
 | Variável | Obrigatória | Default | Uso |
 |---|---|---|---|
-| `VIDAAS_CLIENT_ID` | sim | — | credencial do cliente VIDaaS |
-| `VIDAAS_CLIENT_SECRET` | sim | — | segredo do cliente VIDaaS |
+| `VIDAAS_CLIENT_ID` | para VIDaaS | — | credencial do cliente VIDaaS |
+| `VIDAAS_CLIENT_SECRET` | para VIDaaS | — | segredo do cliente VIDaaS |
 | `VIDAAS_BASE_URL` | não | `https://certificado.vidaas.com.br` | endpoint VIDaaS (use o de homologação para testar) |
+| `SAFEWEB_CLIENT_ID` | para SafeWeb | — | credencial da aplicação SafeWeb |
+| `SAFEWEB_CLIENT_SECRET` | para SafeWeb | — | segredo da aplicação SafeWeb |
+| `SAFEWEB_CALLBACK_URL` | para SafeWeb | — | URL pública de `/v1/safeweb/callback`, cadastrada na SafeWeb |
+| `SAFEWEB_BASE_URL` | não | API OAuth de produção da SafeWeb PSC | endpoint SafeWeb |
+| `ASSINADOR_API_TOKEN` | não | — | se definido, exigido como `Authorization: Bearer <token>` em todas as rotas, menos `/health` e `/v1/safeweb/callback` |
 | `ASSINADOR_BIND` | não | `0.0.0.0:8080` | endereço de escuta do servidor |
 
 ---

@@ -4,25 +4,45 @@ use std::sync::Arc;
 
 use crate::port::{DocumentSigningError, DocumentSigningPort};
 
+#[derive(Default)]
 pub struct SigningDispatcher {
-    vidaas: Arc<dyn DocumentSigningPort>,
+    vidaas: Option<Arc<dyn DocumentSigningPort>>,
+    safeweb: Option<Arc<dyn DocumentSigningPort>>,
 }
 
 impl SigningDispatcher {
+    /// Despachante só com VIDaaS (atalho para `default().with_vidaas(..)`).
     pub fn new(vidaas: Arc<dyn DocumentSigningPort>) -> Self {
-        Self { vidaas }
+        Self::default().with_vidaas(vidaas)
     }
 
+    pub fn with_vidaas(mut self, signer: Arc<dyn DocumentSigningPort>) -> Self {
+        self.vidaas = Some(signer);
+        self
+    }
+
+    pub fn with_safeweb(mut self, signer: Arc<dyn DocumentSigningPort>) -> Self {
+        self.safeweb = Some(signer);
+        self
+    }
+
+    /// `provider`: `"vidaas"` ou `"safeweb"`.
     pub fn get_signer(
         &self,
         provider: &str,
     ) -> Result<&Arc<dyn DocumentSigningPort>, DocumentSigningError> {
-        match provider {
-            "vidaas" => Ok(&self.vidaas),
-            _ => Err(DocumentSigningError::ProviderError(format!(
-                "Provedor de certificado desconhecido: {provider}"
-            ))),
-        }
+        let slot = match provider {
+            "vidaas" => &self.vidaas,
+            "safeweb" => &self.safeweb,
+            _ => {
+                return Err(DocumentSigningError::ProviderError(format!(
+                    "Provedor de certificado desconhecido: {provider}"
+                )))
+            }
+        };
+        slot.as_ref().ok_or_else(|| {
+            DocumentSigningError::ProviderError(format!("Provedor não configurado: {provider}"))
+        })
     }
 }
 
@@ -48,22 +68,18 @@ mod tests {
         }
     }
 
-    fn dispatcher() -> SigningDispatcher {
-        SigningDispatcher::new(Arc::new(StubSigner("VIDaaS")))
-    }
-
     #[test]
-    fn routes_known_provider() {
-        let d = dispatcher();
+    fn routes_known_providers() {
+        let d = SigningDispatcher::new(Arc::new(StubSigner("VIDaaS")))
+            .with_safeweb(Arc::new(StubSigner("SafeWeb")));
         assert_eq!(d.get_signer("vidaas").unwrap().provider_name(), "VIDaaS");
+        assert_eq!(d.get_signer("safeweb").unwrap().provider_name(), "SafeWeb");
     }
 
     #[test]
-    fn rejects_unknown_provider() {
-        let d = dispatcher();
-        match d.get_signer("bogus") {
-            Err(DocumentSigningError::ProviderError(_)) => {}
-            _ => panic!("expected ProviderError for unknown provider"),
-        }
+    fn rejects_unknown_or_unconfigured_provider() {
+        let d = SigningDispatcher::new(Arc::new(StubSigner("VIDaaS")));
+        assert!(matches!(d.get_signer("bogus"), Err(DocumentSigningError::ProviderError(_))));
+        assert!(matches!(d.get_signer("safeweb"), Err(DocumentSigningError::ProviderError(_))));
     }
 }

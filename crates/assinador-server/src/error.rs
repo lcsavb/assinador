@@ -34,6 +34,30 @@ impl ApiError {
         Self { status, code, detail: err.to_string() }
     }
 
+    pub fn not_configured(provider: &str) -> Self {
+        Self {
+            status: StatusCode::BAD_REQUEST,
+            code: "provider_not_configured",
+            detail: format!("Provedor '{provider}' não está configurado neste servidor"),
+        }
+    }
+
+    pub fn too_many_pending() -> Self {
+        Self {
+            status: StatusCode::TOO_MANY_REQUESTS,
+            code: "too_many_pending",
+            detail: "Muitas autorizações SafeWeb em andamento; tente novamente em instantes".into(),
+        }
+    }
+
+    pub fn unauthorized() -> Self {
+        Self {
+            status: StatusCode::UNAUTHORIZED,
+            code: "unauthorized",
+            detail: "Token de API ausente ou inválido".into(),
+        }
+    }
+
     pub fn bad_request(detail: impl Into<String>) -> Self {
         Self { status: StatusCode::BAD_REQUEST, code: "bad_request", detail: detail.into() }
     }

@@ -1,19 +1,14 @@
-use std::sync::Arc;
-
 use assinador::{VidaasConfig, VidaasSigner};
 use assinador_server::app::{router, AppState};
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 async fn spawn(base_url: &str) -> String {
-    let state = AppState {
-        signer: Arc::new(VidaasSigner::new(VidaasConfig {
+    let state = AppState::new(Some(VidaasSigner::new(VidaasConfig {
             base_url: base_url.to_string(),
             client_id: "c".into(),
             client_secret: "s".into(),
-        })),
-        api_token: None,
-    };
+        })), None);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move { axum::serve(listener, router(state)).await.unwrap(); });
