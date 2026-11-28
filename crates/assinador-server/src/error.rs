@@ -34,6 +34,14 @@ impl ApiError {
         Self { status, code, detail: err.to_string() }
     }
 
+    pub fn not_configured(provider: &str) -> Self {
+        Self {
+            status: StatusCode::BAD_REQUEST,
+            code: "provider_not_configured",
+            detail: format!("Provedor '{provider}' não está configurado neste servidor"),
+        }
+    }
+
     pub fn bad_request(detail: impl Into<String>) -> Self {
         Self { status: StatusCode::BAD_REQUEST, code: "bad_request", detail: detail.into() }
     }

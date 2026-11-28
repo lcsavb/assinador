@@ -1,6 +1,8 @@
-//! Handlers HTTP do microserviço (stateless).
+//! Handlers HTTP do fluxo VIDaaS e da assinatura (`/v1/sign`).
 
-use assinador::{Approval, DocumentSigningPort, UnsignedDocument};
+use std::sync::Arc;
+
+use assinador::{Approval, DocumentSigningPort, UnsignedDocument, VidaasSigner};
 use axum::extract::{Query, State};
 use axum::Json;
 use base64::Engine;
@@ -8,6 +10,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::app::AppState;
 use crate::error::ApiError;
+
+fn vidaas(state: &AppState) -> Result<&Arc<VidaasSigner>, ApiError> {
+    state.vidaas.as_ref().ok_or_else(|| ApiError::not_configured("vidaas"))
+}
 
 #[derive(Deserialize)]
 pub struct StartRequest {
@@ -23,8 +29,7 @@ pub async fn auth_start(
     State(state): State<AppState>,
     Json(req): Json<StartRequest>,
 ) -> Result<Json<StartResponse>, ApiError> {
-    let auth = state
-        .signer
+    let auth = vidaas(&state)?
         .begin_authorization(&req.cpf)
         .await
         .map_err(ApiError::from_signing)?;
@@ -48,7 +53,7 @@ pub async fn auth_poll(
     State(state): State<AppState>,
     Query(q): Query<PollQuery>,
 ) -> Result<Json<PollResponse>, ApiError> {
-    let resp = match state.signer.poll(&q.code).await.map_err(ApiError::from_signing)? {
+    let resp = match vidaas(&state)?.poll(&q.code).await.map_err(ApiError::from_signing)? {
         Approval::Approved { authorization_token } => PollResponse {
             status: "approved",
             authorization_token: Some(authorization_token),
@@ -73,8 +78,7 @@ pub async fn auth_exchange(
     State(state): State<AppState>,
     Json(req): Json<ExchangeRequest>,
 ) -> Result<Json<ExchangeResponse>, ApiError> {
-    let token = state
-        .signer
+    let token = vidaas(&state)?
         .exchange(&req.authorization_token, &req.verifier)
         .await
         .map_err(ApiError::from_signing)?;
@@ -83,9 +87,16 @@ pub async fn auth_exchange(
 
 #[derive(Deserialize)]
 pub struct SignRequest {
+    /// `"vidaas"` (padrão) ou `"safeweb"`.
+    #[serde(default = "default_provider")]
+    pub provider: String,
     pub access_token: String,
     pub documents: Vec<SignDocIn>,
 }
+fn default_provider() -> String {
+    "vidaas".to_string()
+}
+
 #[derive(Deserialize)]
 pub struct SignDocIn {
     pub id: String,
@@ -114,8 +125,13 @@ pub async fn sign(
         docs.push(UnsignedDocument { id: d.id, alias: d.alias, pdf_bytes });
     }
 
-    let signed = state
-        .signer
+    let signer: Arc<dyn DocumentSigningPort> = match req.provider.as_str() {
+        "vidaas" => vidaas(&state)?.clone(),
+        "safeweb" => state.safeweb.clone().ok_or_else(|| ApiError::not_configured("safeweb"))?,
+        other => return Err(ApiError::bad_request(format!("provider desconhecido: '{other}' (use 'vidaas' ou 'safeweb')"))),
+    };
+
+    let signed = signer
         .sign_documents(&req.access_token, docs)
         .await
         .map_err(ApiError::from_document)?;
