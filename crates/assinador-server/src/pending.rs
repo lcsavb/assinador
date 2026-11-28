@@ -15,38 +15,76 @@ use std::time::{Duration, Instant};
 /// Tempo máximo entre o push e o consumo do resultado.
 pub const PENDING_TTL: Duration = Duration::from_secs(10 * 60);
 
+/// Limite de autorizações simultâneas (protege a memória contra abuso).
+pub const MAX_PENDING: usize = 10_000;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PendingStatus {
     Pending,
-    Approved { identifier_ca: String, expiration_date: Option<String> },
+    Approved {
+        identifier_ca: String,
+        expiration_date: Option<String>,
+        serial_number: Option<String>,
+    },
     Denied { reason: String },
 }
 
-#[derive(Clone, Default)]
+/// O armazenamento atingiu `MAX_PENDING`.
+#[derive(Debug, PartialEq, Eq)]
+pub struct StoreFull;
+
+type Map = HashMap<String, (Instant, PendingStatus)>;
+
+#[derive(Clone)]
 pub struct PendingStore {
-    inner: Arc<Mutex<HashMap<String, (Instant, PendingStatus)>>>,
+    inner: Arc<Mutex<Map>>,
+    capacity: usize,
+}
+
+impl Default for PendingStore {
+    fn default() -> Self {
+        Self::with_capacity(MAX_PENDING)
+    }
 }
 
 impl PendingStore {
-    fn with_map<R>(&self, f: impl FnOnce(&mut HashMap<String, (Instant, PendingStatus)>) -> R) -> R {
+    pub fn with_capacity(capacity: usize) -> Self {
+        Self { inner: Arc::default(), capacity }
+    }
+
+    fn with_map<R>(&self, f: impl FnOnce(&mut Map) -> R) -> R {
+        // Nenhuma operação deixa o mapa inconsistente, então um lock
+        // envenenado pode ser reaproveitado.
         let mut map = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         map.retain(|_, (created, _)| created.elapsed() < PENDING_TTL);
         f(&mut map)
     }
 
     /// Registra um `state` recém-emitido.
-    pub fn insert(&self, state: String) {
-        self.with_map(|m| m.insert(state, (Instant::now(), PendingStatus::Pending)));
+    pub fn insert(&self, state: String) -> Result<(), StoreFull> {
+        self.with_map(|m| {
+            if m.len() >= self.capacity {
+                return Err(StoreFull);
+            }
+            m.insert(state, (Instant::now(), PendingStatus::Pending));
+            Ok(())
+        })
     }
 
-    /// Grava o resultado do callback. `false` se o `state` não é conhecido.
+    /// Descarta um `state` (ex.: o push falhou).
+    pub fn remove(&self, state: &str) {
+        self.with_map(|m| m.remove(state));
+    }
+
+    /// Grava o resultado do callback. `false` se o `state` não é conhecido ou
+    /// já tem resultado final (um segundo callback não sobrescreve o primeiro).
     pub fn resolve(&self, state: &str, status: PendingStatus) -> bool {
         self.with_map(|m| match m.get_mut(state) {
-            Some((_, slot)) => {
+            Some((_, slot @ PendingStatus::Pending)) => {
                 *slot = status;
                 true
             }
-            None => false,
+            _ => false,
         })
     }
 
@@ -64,14 +102,17 @@ impl PendingStore {
 mod tests {
     use super::*;
 
+    fn approved(ica: &str) -> PendingStatus {
+        PendingStatus::Approved { identifier_ca: ica.into(), expiration_date: None, serial_number: None }
+    }
+
     #[test]
     fn lifecycle_pending_resolved_consumed() {
         let store = PendingStore::default();
-        store.insert("s".into());
+        store.insert("s".into()).unwrap();
         assert_eq!(store.take("s"), Some(PendingStatus::Pending));
-        let approved = PendingStatus::Approved { identifier_ca: "ica".into(), expiration_date: None };
-        assert!(store.resolve("s", approved.clone()));
-        assert_eq!(store.take("s"), Some(approved));
+        assert!(store.resolve("s", approved("ica")));
+        assert_eq!(store.take("s"), Some(approved("ica")));
         assert_eq!(store.take("s"), None, "final result is consumed once");
     }
 
@@ -80,5 +121,23 @@ mod tests {
         let store = PendingStore::default();
         assert!(!store.resolve("forged", PendingStatus::Denied { reason: "x".into() }));
         assert_eq!(store.take("forged"), None);
+    }
+
+    #[test]
+    fn second_callback_does_not_overwrite() {
+        let store = PendingStore::default();
+        store.insert("s".into()).unwrap();
+        assert!(store.resolve("s", approved("first")));
+        assert!(!store.resolve("s", PendingStatus::Denied { reason: "late".into() }));
+        assert_eq!(store.take("s"), Some(approved("first")));
+    }
+
+    #[test]
+    fn refuses_inserts_beyond_capacity() {
+        let store = PendingStore::with_capacity(1);
+        store.insert("a".into()).unwrap();
+        assert_eq!(store.insert("b".into()), Err(StoreFull));
+        store.remove("a");
+        store.insert("b".into()).unwrap();
     }
 }

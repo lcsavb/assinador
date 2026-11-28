@@ -6,6 +6,8 @@
 //! 3. `POST /pwd_authorize` — `identifierCA` + senha do certificado → access token;
 //! 4. PAdES por documento: `start` → `apply` → `finish`.
 
+use std::time::Duration;
+
 use base64::Engine;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -83,7 +85,11 @@ pub struct PadesFinishResponse {
 
 impl SafeWebClient {
     pub fn new(config: SafeWebConfig) -> Self {
-        Self { client: reqwest::Client::new(), config }
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(30))
+            .build()
+            .unwrap_or_default();
+        Self { client, config }
     }
 
     fn url(&self, path: &str) -> String {
@@ -102,15 +108,19 @@ impl SafeWebClient {
         })?;
         let status = resp.status();
         let body = resp.text().await.unwrap_or_default();
-        if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
-            return Err(SigningError::Unauthorized);
-        }
         if !status.is_success() {
-            tracing::error!(step, %status, "safeweb returned non-success");
-            return Err(SigningError::BadRequest(format!("SafeWeb {step} falhou ({status}): {body}")));
+            // O corpo da SafeWeb fica só no log do servidor (truncado): as
+            // rotas podem ser públicas e o corpo pode trazer dados do titular.
+            let snippet: String = body.chars().take(500).collect();
+            tracing::error!(step, %status, body = %snippet, "safeweb returned non-success");
+            if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
+                return Err(SigningError::Unauthorized);
+            }
+            return Err(SigningError::BadRequest(format!("SafeWeb recusou {step} (HTTP {status})")));
         }
         serde_json::from_str(&body).map_err(|e| {
-            SigningError::BadRequest(format!("Resposta inválida da SafeWeb em {step}: {e}"))
+            tracing::error!(step, error = %e, "safeweb response parse error");
+            SigningError::BadRequest(format!("Resposta inválida da SafeWeb em {step}"))
         })
     }
 

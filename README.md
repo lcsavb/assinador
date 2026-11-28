@@ -133,6 +133,11 @@ Pontos importantes:
 > ⚠️ No passo 3, troque o **`authorization_token`** que veio do *poll* (passo 2) —
 > não o `code` do passo 1 (esse só serve para consultar a aprovação).
 
+Um provedor com configuração **parcial** (ex.: `SAFEWEB_CLIENT_ID` sem
+`SAFEWEB_CALLBACK_URL`) impede o servidor de subir, em vez de desligá-lo em
+silêncio. Com `ASSINADOR_API_TOKEN` definido, envie
+`Authorization: Bearer <token>` em todas as chamadas.
+
 `/v1/sign` aceita `provider` (`"vidaas"`, padrão, ou `"safeweb"`). Um provedor
 sem variáveis configuradas responde 400 `provider_not_configured`.
 
@@ -161,7 +166,7 @@ por poll, como na VIDaaS.
 |---|---|---|
 | 1 | `POST /v1/safeweb/auth/start` `{cpf}` | `{state, push_dispatched}` |
 | — | *(SafeWeb → `POST /v1/safeweb/callback`)* | |
-| 2 | `GET /v1/safeweb/auth/poll?state=...` | `{status:"pending"}`, `{status:"approved", identifier_ca, expiration_date}`, `{status:"denied", reason}` ou `{status:"expired"}` |
+| 2 | `GET /v1/safeweb/auth/poll?state=...` | `{status:"pending"}`, `{status:"approved", identifier_ca, expiration_date, serial_number}`, `{status:"denied", reason}` ou `{status:"expired"}` |
 | 3 | `POST /v1/safeweb/auth/exchange` `{cpf, identifier_ca, cert_password, lifetime?}` | `{access_token, expires_in}` |
 | 4 | `POST /v1/sign` `{provider:"safeweb", access_token, documents:[...]}` | `{signed:[{id, pdf_base64}]}` |
 
@@ -173,6 +178,10 @@ por poll, como na VIDaaS.
   validade do certificado): guarde-o e repita só o passo 3 quando o token
   expirar, sem novo push.
 - A assinatura é PAdES AD-RB sem carimbo visível, um documento por vez.
+- O resultado do callback é entregue **uma vez** no poll; depois o `state`
+  responde `expired`. Um segundo callback para o mesmo `state` é ignorado.
+- Há um limite de autorizações simultâneas; acima dele, o *start* responde
+  429 `too_many_pending`.
 
 ```python
 r = requests.post(f"{BASE}/v1/safeweb/auth/start", json={"cpf": CPF}).json()
@@ -247,6 +256,7 @@ Resposta:
 | `SAFEWEB_CLIENT_SECRET` | para SafeWeb | — | segredo da aplicação SafeWeb |
 | `SAFEWEB_CALLBACK_URL` | para SafeWeb | — | URL pública de `/v1/safeweb/callback`, cadastrada na SafeWeb |
 | `SAFEWEB_BASE_URL` | não | API OAuth de produção da SafeWeb PSC | endpoint SafeWeb |
+| `ASSINADOR_API_TOKEN` | não | — | se definido, exigido como `Authorization: Bearer <token>` em todas as rotas, menos `/health` e `/v1/safeweb/callback` |
 | `ASSINADOR_BIND` | não | `0.0.0.0:8080` | endereço de escuta do servidor |
 
 ---

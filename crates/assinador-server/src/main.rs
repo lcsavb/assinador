@@ -1,24 +1,49 @@
 //! Microserviço HTTP que expõe a assinatura VIDaaS e SafeWeb.
 
-use assinador::{SafeWebConfig, SafeWebSigner, VidaasConfig, VidaasSigner};
+use assinador::{SafeWebConfig, SafeWebSigner, SigningError, VidaasConfig, VidaasSigner};
 use assinador_server::app::{router, AppState};
+
+/// Lê a configuração de um provedor. Ausente (nenhuma variável definida) vira
+/// `None`; configuração parcial é erro, para não desligar o provedor em silêncio.
+fn load<T>(
+    name: &str,
+    vars: &[&str],
+    from_env: impl FnOnce() -> Result<T, SigningError>,
+) -> Result<Option<T>, Box<dyn std::error::Error>> {
+    let any_set = vars.iter().any(|v| std::env::var(v).is_ok_and(|s| !s.is_empty()));
+    if !any_set {
+        return Ok(None);
+    }
+    from_env().map(Some).map_err(|e| format!("configuração {name} incompleta: {e}").into())
+}
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing_subscriber::fmt::init();
 
-    // Cada provedor sobe se suas variáveis estiverem presentes.
-    let vidaas = VidaasConfig::from_env().ok().map(VidaasSigner::new);
-    let safeweb = SafeWebConfig::from_env().ok().map(SafeWebSigner::new);
+    let vidaas = load("VIDaaS", &["VIDAAS_CLIENT_ID", "VIDAAS_CLIENT_SECRET"], VidaasConfig::from_env)?
+        .map(VidaasSigner::new);
+    let safeweb = load(
+        "SafeWeb",
+        &["SAFEWEB_CLIENT_ID", "SAFEWEB_CLIENT_SECRET", "SAFEWEB_CALLBACK_URL"],
+        SafeWebConfig::from_env,
+    )?
+    .map(SafeWebSigner::new);
     if vidaas.is_none() && safeweb.is_none() {
         return Err("nenhum provedor configurado: defina VIDAAS_CLIENT_ID/VIDAAS_CLIENT_SECRET \
                     e/ou SAFEWEB_CLIENT_ID/SAFEWEB_CLIENT_SECRET/SAFEWEB_CALLBACK_URL"
             .into());
     }
-    tracing::info!(vidaas = vidaas.is_some(), safeweb = safeweb.is_some(), "provedores configurados");
+    let api_token = std::env::var("ASSINADOR_API_TOKEN").ok().filter(|t| !t.is_empty());
+    tracing::info!(
+        vidaas = vidaas.is_some(),
+        safeweb = safeweb.is_some(),
+        api_token = api_token.is_some(),
+        "provedores configurados"
+    );
 
     let mut state = AppState::new(vidaas, safeweb);
-    state.api_token = std::env::var("ASSINADOR_API_TOKEN").ok();
+    state.api_token = api_token;
 
     let addr = std::env::var("ASSINADOR_BIND").unwrap_or_else(|_| "0.0.0.0:8080".to_string());
     let listener = tokio::net::TcpListener::bind(&addr).await?;

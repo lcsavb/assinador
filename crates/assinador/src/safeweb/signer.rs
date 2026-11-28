@@ -85,12 +85,20 @@ impl SafeWebSigner {
     /// callback, identificado pelo `state` retornado aqui.
     pub async fn begin_authorization(&self, cpf: &str) -> Result<CaAuthorization, SigningError> {
         let state = generate_code_verifier();
-        let resp = self.client.authorize_ca(cpf, &state).await?;
+        let push_dispatched = self.authorize_with_state(cpf, &state).await?;
+        Ok(CaAuthorization { state, push_dispatched })
+    }
+
+    /// Como `begin_authorization`, mas com um `state` gerado pelo chamador —
+    /// útil para registrá-lo antes do push e não perder um callback rápido.
+    /// Retorna `push_dispatched`. O `state` deve ser imprevisível.
+    pub async fn authorize_with_state(&self, cpf: &str, state: &str) -> Result<bool, SigningError> {
+        let resp = self.client.authorize_ca(cpf, state).await?;
         let push_dispatched = resp.content.unwrap_or(false);
         if !push_dispatched {
             tracing::warn!(status = ?resp.status, message = ?resp.message, "safeweb accepted authorize-ca but sent no push");
         }
-        Ok(CaAuthorization { state, push_dispatched })
+        Ok(push_dispatched)
     }
 
     /// Passo 3 — troca `identifierCA` + senha do certificado pelo access token.
@@ -205,6 +213,11 @@ mod tests {
         let auth = signer_for(&server).begin_authorization("12345678900").await.unwrap();
         assert!(auth.push_dispatched);
         assert_eq!(auth.state.len(), 43);
+        // O state devolvido precisa ser exatamente o enviado à SafeWeb, ou o
+        // callback real nunca casaria.
+        let sent: serde_json::Value =
+            serde_json::from_slice(&server.received_requests().await.unwrap()[0].body).unwrap();
+        assert_eq!(sent["state"], auth.state);
     }
 
     #[tokio::test]

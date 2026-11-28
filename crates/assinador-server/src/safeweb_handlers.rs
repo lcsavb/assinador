@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use assinador::{CaCallback, CaOutcome, SafeWebSigner};
+use assinador::{generate_code_verifier, CaCallback, CaOutcome, SafeWebSigner};
 use axum::extract::{Query, State};
 use axum::http::StatusCode;
 use axum::Json;
@@ -37,12 +37,17 @@ pub async fn start(
     State(state): State<AppState>,
     Json(req): Json<StartRequest>,
 ) -> Result<Json<StartResponse>, ApiError> {
-    let auth = safeweb(&state)?
-        .begin_authorization(&req.cpf)
-        .await
-        .map_err(ApiError::from_signing)?;
-    state.safeweb_pending.insert(auth.state.clone());
-    Ok(Json(StartResponse { state: auth.state, push_dispatched: auth.push_dispatched }))
+    let signer = safeweb(&state)?;
+    // Registra o state antes do push para não perder um callback rápido.
+    let key = generate_code_verifier();
+    state.safeweb_pending.insert(key.clone()).map_err(|_| ApiError::too_many_pending())?;
+    match signer.authorize_with_state(&req.cpf, &key).await {
+        Ok(push_dispatched) => Ok(Json(StartResponse { state: key, push_dispatched })),
+        Err(e) => {
+            state.safeweb_pending.remove(&key);
+            Err(ApiError::from_signing(e))
+        }
+    }
 }
 
 /// Chamado pela SafeWeb (sem autenticação; o `state` aleatório é o vínculo).
@@ -51,23 +56,28 @@ pub async fn callback(
     Json(payload): Json<CaCallback>,
 ) -> (StatusCode, Json<Value>) {
     let (key, status) = match payload.outcome() {
-        CaOutcome::Approved { state, identifier_ca, expiration_date, .. } => {
-            tracing::info!("safeweb callback: approved");
-            (state, PendingStatus::Approved { identifier_ca, expiration_date })
+        CaOutcome::Approved { state, identifier_ca, expiration_date, serial_number } => {
+            (state, PendingStatus::Approved { identifier_ca, expiration_date, serial_number })
         }
         CaOutcome::Denied { state, reason } => {
-            tracing::warn!(%reason, "safeweb callback: denied");
-            (state, PendingStatus::Denied { reason })
+            // Entrada não autenticada: limita o tamanho antes de guardar/logar.
+            (state, PendingStatus::Denied { reason: reason.chars().take(100).collect() })
         }
         CaOutcome::Invalid(why) => {
             tracing::warn!(why, "safeweb callback: invalid payload");
             return (StatusCode::BAD_REQUEST, Json(json!({ "error": why })));
         }
     };
+    let label = match &status {
+        PendingStatus::Approved { .. } => "approved",
+        PendingStatus::Denied { .. } => "denied",
+        PendingStatus::Pending => "pending",
+    };
     if state.safeweb_pending.resolve(&key, status) {
+        tracing::info!(outcome = label, "safeweb callback accepted");
         (StatusCode::OK, Json(json!({ "status": "ok" })))
     } else {
-        tracing::warn!("safeweb callback: unknown or expired state");
+        tracing::warn!("safeweb callback: unknown, expired or already resolved state");
         (StatusCode::NOT_FOUND, Json(json!({ "error": "unknown state" })))
     }
 }
@@ -85,6 +95,8 @@ pub struct PollResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub expiration_date: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub serial_number: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
 }
 
@@ -93,12 +105,19 @@ pub async fn poll(
     Query(q): Query<PollQuery>,
 ) -> Result<Json<PollResponse>, ApiError> {
     safeweb(&state)?;
-    let empty = |status| PollResponse { status, identifier_ca: None, expiration_date: None, reason: None };
+    let empty = |status| PollResponse {
+        status,
+        identifier_ca: None,
+        expiration_date: None,
+        serial_number: None,
+        reason: None,
+    };
     Ok(Json(match state.safeweb_pending.take(&q.state) {
         Some(PendingStatus::Pending) => empty("pending"),
-        Some(PendingStatus::Approved { identifier_ca, expiration_date }) => PollResponse {
+        Some(PendingStatus::Approved { identifier_ca, expiration_date, serial_number }) => PollResponse {
             identifier_ca: Some(identifier_ca),
             expiration_date,
+            serial_number,
             ..empty("approved")
         },
         Some(PendingStatus::Denied { reason }) => PollResponse { reason: Some(reason), ..empty("denied") },
