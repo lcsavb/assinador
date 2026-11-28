@@ -83,6 +83,13 @@ pub struct PadesFinishResponse {
     pub content: String,
 }
 
+/// Mensagens que a SafeWeb devolve em `pwd_authorize` quando a senha do
+/// certificado (ou o segundo fator concatenado a ela) está incorreta.
+fn is_wrong_password_message(body: &str) -> bool {
+    body.contains("Verifique sua senha e tente novamente.")
+        || body.contains("Verifique o segundo fator de autenticação concatenado com a senha e tente novamente.")
+}
+
 impl SafeWebClient {
     pub fn new(config: SafeWebConfig) -> Self {
         let client = reqwest::Client::builder()
@@ -153,7 +160,29 @@ impl SafeWebClient {
             lifetime,
             scope: "signature_session",
         };
-        self.send(self.client.post(self.url("pwd_authorize")).json(&body), "pwd_authorize").await
+        let step = "pwd_authorize";
+        let resp = self.client.post(self.url(step)).json(&body).send().await.map_err(|e| {
+            tracing::error!(step, error = %e, "safeweb request failed");
+            SigningError::NetworkError
+        })?;
+        let status = resp.status();
+        let text = resp.text().await.unwrap_or_default();
+        if !status.is_success() {
+            // O corpo só vai para o log (truncado), nunca para o erro devolvido.
+            let snippet: String = text.chars().take(500).collect();
+            tracing::error!(step, %status, body = %snippet, "safeweb returned non-success");
+            if status == reqwest::StatusCode::UNAUTHORIZED
+                || status == reqwest::StatusCode::FORBIDDEN
+                || is_wrong_password_message(&text)
+            {
+                return Err(SigningError::Unauthorized);
+            }
+            return Err(SigningError::BadRequest(format!("SafeWeb recusou {step} (HTTP {status})")));
+        }
+        serde_json::from_str(&text).map_err(|e| {
+            tracing::error!(step, error = %e, "safeweb response parse error");
+            SigningError::BadRequest(format!("Resposta inválida da SafeWeb em {step}"))
+        })
     }
 
     /// `POST /pades-signature/start` — envia o PDF.

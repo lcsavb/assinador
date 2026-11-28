@@ -173,6 +173,7 @@ por poll, como na VIDaaS.
 - `push_dispatched: false` significa que a SafeWeb aceitou o pedido mas não
   enviou push — em geral o CPF não tem dispositivo SafeID cadastrado.
 - `cert_password` é a senha do certificado em nuvem; o assinador não a guarda.
+- No passo 3 (`exchange`), `Unauthorized` significa senha do certificado incorreta (ou segundo fator, quando exigido).
 - `lifetime` é a validade do token em segundos (padrão e máximo para pessoa
   física: 7 dias). O `identifier_ca` vale até `expiration_date` (por padrão, a
   validade do certificado): guarde-o e repita só o passo 3 quando o token

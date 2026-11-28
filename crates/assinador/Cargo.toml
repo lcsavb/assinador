@@ -1,6 +1,6 @@
 [package]
 name = "assinador"
-version = "0.2.0"
+version = "0.2.1"
 edition.workspace = true
 license.workspace = true
 description = "Assinatura digital de PDFs via VIDaaS e SafeWeb (ICP-Brasil)."

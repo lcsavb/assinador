@@ -238,6 +238,41 @@ mod tests {
         assert_eq!(token.expires_in, 3600);
     }
 
+    async fn exchange_with_error_body(status: u16, body: serde_json::Value) -> SigningError {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/pwd_authorize"))
+            .respond_with(ResponseTemplate::new(status).set_body_json(body))
+            .mount(&server)
+            .await;
+        match signer_for(&server).exchange("123", "ICA", "errada", 3600).await {
+            Err(e) => e,
+            Ok(_) => panic!("exchange deveria falhar"),
+        }
+    }
+
+    #[tokio::test]
+    async fn wrong_password_maps_to_unauthorized() {
+        let err = exchange_with_error_body(400, serde_json::json!({"message": "Verifique sua senha e tente novamente."})).await;
+        assert!(matches!(err, SigningError::Unauthorized), "{err:?}");
+    }
+
+    #[tokio::test]
+    async fn second_factor_message_maps_to_unauthorized() {
+        let err = exchange_with_error_body(
+            400,
+            serde_json::json!({"message": "Verifique o segundo fator de autenticação concatenado com a senha e tente novamente."}),
+        )
+        .await;
+        assert!(matches!(err, SigningError::Unauthorized), "{err:?}");
+    }
+
+    #[tokio::test]
+    async fn other_pwd_authorize_errors_stay_bad_request() {
+        let err = exchange_with_error_body(400, serde_json::json!({"message": "client inválido"})).await;
+        assert!(matches!(err, SigningError::BadRequest(_)), "{err:?}");
+    }
+
     #[tokio::test]
     async fn signs_via_pades_start_apply_finish() {
         let server = MockServer::start().await;
