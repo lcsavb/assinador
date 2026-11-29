@@ -19,6 +19,7 @@ corpo de provedor em `Display`/`Debug`/logs.
 | 1.2 | `src/pades/pdf.rs` (`append_to_array`) | Se `/Annots` da página e `/Fields` são o **mesmo** array indireto, o widget entra duas vezes | Não acrescentar se o item já estiver no array |
 | 1.3 | `src/pades/pdf.rs` | `/AcroForm` apontando para objeto inexistente → `InvalidPdf` | Tratar referência pendente como ausente (ISO 32000: null) e criar um AcroForm novo |
 | 1.4 | `src/pades/pdf.rs` / README | PDF certificado (`/Perms /DocMDP`, P=1) é assinado sem aviso, o que quebra a certificação | Recusar com `InvalidDocument` ou, no mínimo, documentar em "Limitações" |
+| 1.0 | `src/pades/verify.rs` (`collect_signature`, ~l.152) | **Prioridade.** `verify_integrity` ainda pode ter caminhada exponencial quando o objeto compartilhado é o **array** `/Kids` (indireto) com dicionários de campo inline: o `visited` só cobre elementos `Reference` | No topo de `collect_signature`: `if let Object::Reference(id) = fields { if !visited.insert(*id) { return Ok(()); } }` + teste com A_1..A_31, cada A_k = `[<</Kids A_{k-1} R>> ×3]`. Só afeta quem chama `verify_integrity` com PDF malicioso, não a assinatura |
 | 1.5 | `src/pades/pdf.rs` (decisão de produto) | Qualquer xref reconstruída (inclusive `OffsetCorrected`) é recusada | Reavaliar se algum PDF real for recusado; aceitar `OffsetCorrected` só com teste de `/Prev` |
 
 ## Fase 2 — Mensagens de erro mais precisas (0.4.x)
