@@ -406,6 +406,45 @@ async fn provider_outage_during_the_callback_is_502_and_keeps_the_pending() {
     assert_eq!(client.poll_status("st-1").await, "pending");
 }
 
+/// `oauth/token` responde sempre com `response`; devolve o status e o corpo
+/// do callback e confere que a pendência continua pendente.
+async fn callback_against_token_response(response: ResponseTemplate) -> (u16, Value) {
+    let bird = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/oauth/token"))
+        .respond_with(response)
+        .expect(1)
+        .mount(&bird)
+        .await;
+    let client = started(&bird).await;
+    let result = client.callback(&fake_jwt("st-1"), "st-1").await;
+    assert_eq!(client.poll_status("st-1").await, "pending");
+    result
+}
+
+#[tokio::test]
+async fn bird_400_on_the_token_is_401_and_keeps_the_pending() {
+    let (status, body) =
+        callback_against_token_response(ResponseTemplate::new(400).set_body_string("bad")).await;
+    assert_eq!(status, 401, "{body}");
+    assert_eq!(body["error"], "token rejected");
+}
+
+#[tokio::test]
+async fn bird_429_on_the_token_is_502_and_keeps_the_pending() {
+    let (status, body) = callback_against_token_response(ResponseTemplate::new(429)).await;
+    assert_eq!(status, 502, "{body}");
+    assert_eq!(body["error"], "provider unavailable");
+}
+
+#[tokio::test]
+async fn bird_2xx_with_unreadable_token_body_is_502_and_keeps_the_pending() {
+    let (status, body) =
+        callback_against_token_response(ResponseTemplate::new(200).set_body_string("<html>")).await;
+    assert_eq!(status, 502, "{body}");
+    assert_eq!(body["error"], "provider unavailable");
+}
+
 #[tokio::test]
 async fn callback_for_unknown_state_is_404_and_calls_nothing() {
     let bird = MockServer::start().await;

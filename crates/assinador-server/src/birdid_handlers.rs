@@ -118,10 +118,23 @@ pub async fn callback(
             tracing::warn!("birdid callback: provider unavailable; pending kept");
             return callback_error(StatusCode::BAD_GATEWAY, "provider unavailable");
         }
-        Err(SigningError::Rejected(rejection)) if rejection.status >= 500 => {
+        // 5xx e 429 são falhas transitórias do Bird: o JWT pode ser bom, então
+        // quem chamou deve tentar de novo (502), não ouvir que foi recusado.
+        Err(SigningError::Rejected(rejection))
+            if rejection.status >= 500 || rejection.status == 429 =>
+        {
             tracing::warn!(
                 status = rejection.status,
                 "birdid callback: provider unavailable; pending kept"
+            );
+            return callback_error(StatusCode::BAD_GATEWAY, "provider unavailable");
+        }
+        // 2xx com corpo ilegível (ou cuja leitura caiu): o Bird pode ter
+        // aceitado o JWT, então isso não é recusa. A biblioteca já registrou a
+        // categoria do erro de parse, sem o corpo.
+        Err(SigningError::BadRequest(_)) => {
+            tracing::warn!(
+                "birdid callback: provider unavailable (unreadable response); pending kept"
             );
             return callback_error(StatusCode::BAD_GATEWAY, "provider unavailable");
         }
