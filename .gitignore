@@ -3,3 +3,4 @@
 .env
 signed.pdf
 *.pdf
+__pycache__/
