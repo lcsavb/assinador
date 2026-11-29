@@ -15,8 +15,8 @@ use assinador::{
 async fn assinar(pdf_bytes: Vec<u8>) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
     let signer = VidaasSigner::new(VidaasConfig::from_env()?);
 
-    // 1. dispara o push no celular do usuário
-    let auth = signer.begin_authorization("12345678900").await?;
+    // 1. dispara o push no celular do usuário, pedindo um token de 7 dias
+    let auth = signer.begin_authorization("12345678900", 604800).await?;
 
     // 2. consulta até aprovar; a aprovação carrega o authorization_token
     let authorization_token = loop {

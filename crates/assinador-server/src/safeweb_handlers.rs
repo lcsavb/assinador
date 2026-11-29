@@ -15,8 +15,8 @@ use crate::app::AppState;
 use crate::error::ApiError;
 use crate::pending::PendingStatus;
 
-/// Validade padrão do access token: 7 dias (máximo para pessoa física).
-const DEFAULT_LIFETIME_SECS: u32 = 604_800;
+/// Validade padrão do access token (VIDaaS e SafeWeb): 7 dias (máximo para pessoa física).
+pub(crate) const DEFAULT_LIFETIME_SECS: u32 = 604_800;
 
 fn safeweb(state: &AppState) -> Result<&Arc<SafeWebSigner>, ApiError> {
     state.safeweb.as_ref().ok_or_else(|| ApiError::not_configured("safeweb"))

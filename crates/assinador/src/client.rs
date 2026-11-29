@@ -150,17 +150,18 @@ impl VidaasClient {
 
     /// Inicia a autorização push (redirect_uri=push://). Dispara o aviso no
     /// celular do usuário e retorna o `code` de autorização a ser consultado.
+    /// `lifetime_secs` é a validade pedida para o token (máx. 7 dias, 604800).
     pub async fn create_push_authorization(
         &self,
         login_hint_cpf: &str,
         code_verifier: &str,
+        lifetime_secs: u32,
     ) -> Result<String, SigningError> {
         let client_token = self.fetch_client_token().await?;
         let challenge = crate::pkce::generate_pkce_challenge(code_verifier);
-        // lifetime=604800 = 7 dias (validade do token).
         let url = format!(
-            "{}/v0/oauth/authorize?client_id={}&code_challenge={}&code_challenge_method=S256&response_type=code&redirect_uri=push://&scope=signature_session&lifetime=604800&login_hint={}",
-            self.config.base_url, self.config.client_id, challenge, login_hint_cpf
+            "{}/v0/oauth/authorize?client_id={}&code_challenge={}&code_challenge_method=S256&response_type=code&redirect_uri=push://&scope=signature_session&lifetime={}&login_hint={}",
+            self.config.base_url, self.config.client_id, challenge, lifetime_secs, login_hint_cpf
         );
 
         let response = self
@@ -365,7 +366,7 @@ mod tests {
             .await;
 
         let client = VidaasClient::new(config_for(&server));
-        let code = client.create_push_authorization("12345678900", "verifier").await.unwrap();
+        let code = client.create_push_authorization("12345678900", "verifier", 604800).await.unwrap();
         assert_eq!(code, "abc-123");
     }
 

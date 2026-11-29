@@ -30,7 +30,7 @@ pub async fn auth_start(
     Json(req): Json<StartRequest>,
 ) -> Result<Json<StartResponse>, ApiError> {
     let auth = vidaas(&state)?
-        .begin_authorization(&req.cpf)
+        .begin_authorization(&req.cpf, crate::safeweb_handlers::DEFAULT_LIFETIME_SECS)
         .await
         .map_err(ApiError::from_signing)?;
     Ok(Json(StartResponse { code: auth.code, verifier: auth.verifier }))
