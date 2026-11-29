@@ -182,7 +182,7 @@ impl SafeWebClient {
         let body = PadesApplyRequest { id: document_id, signature_policy, alias };
         let req = self.client.post(self.url("pades-signature/apply")).bearer_auth(access_token).json(&body);
         self.send::<serde_json::Value>(req, "pades-signature/apply").await?;
-        tracing::info!(document_id, "safeweb pades apply ok");
+        tracing::info!(document_id = %document_id, "safeweb pades apply ok");
         Ok(())
     }
 
@@ -194,7 +194,7 @@ impl SafeWebClient {
             .query(&[("documentId", document_id)])
             .bearer_auth(access_token);
         let finished = self.send(req, "pades-signature/finish").await?;
-        tracing::info!(document_id, "safeweb pades finish ok");
+        tracing::info!(document_id = %document_id, "safeweb pades finish ok");
         Ok(finished)
     }
 }
