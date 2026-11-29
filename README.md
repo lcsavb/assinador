@@ -1,11 +1,17 @@
-# assinador
+# Themis
 
-Assinatura digital de PDFs via **VIDaaS**, **SafeWeb** ou **Bird ID**
-(ICP-Brasil).
+Assinatura digital ICP-Brasil (PAdES) de PDFs via **VIDaaS**, **SafeWeb** e
+**Bird ID** — antes chamado `assinador`.
 
-- `crates/assinador` — biblioteca Rust (`VidaasSigner`, `SafeWebSigner`,
+**Por que Themis?** Na mitologia grega, Têmis (Θέμις) é a titânide da lei, da
+ordem e dos acordos justos, guardiã dos juramentos que davam validade aos
+pactos, representada com a balança. Uma assinatura ICP-Brasil faz esse papel
+hoje: dá validade jurídica ao documento, prova quem assinou e garante que ele
+não foi alterado.
+
+- `crates/themis-icp` — biblioteca Rust (`VidaasSigner`, `SafeWebSigner`,
   `BirdIdSigner`).
-- `crates/assinador-server` — microserviço HTTP que expõe a assinatura para
+- `crates/themis-icp-server` — microserviço HTTP que expõe a assinatura para
   **qualquer linguagem** (você fala HTTP/JSON, não Rust). Roda com Docker,
   binário pronto ou `cargo`.
 
@@ -18,12 +24,16 @@ O caminho é sempre o mesmo: **primeiro** cadastre sua aplicação no provedor
 (uma vez, [seção 1](#1-cadastre-sua-aplicação-em-cada-provedor)), **depois**
 assine seguindo o [passo a passo](#2-assine-um-documento-passo-a-passo).
 
-> 🆕 **Bird ID** (Soluti): na biblioteca desde a **0.4.0** (publicada no
-> crates.io) e, a partir do **`assinador-server` 0.4.1** (imagem
-> `ghcr.io/lcsavb/assinador:v0.4.1`, e `:latest` dessa versão em diante),
-> também no servidor HTTP, com autorização por QR code. A imagem
-> `ghcr.io/lcsavb/assinador:v0.4.0` **não** tem Bird ID. Veja
-> [Assinando com Bird ID](#assinando-com-bird-id) e o
+> 🆕 **0.5.0**: o projeto passou a se chamar **Themis**. A biblioteca agora é
+> o crate `themis-icp`, o servidor é o binário `themis-icp-server` e a imagem
+> é `ghcr.io/lcsavb/themis`. Nada muda no funcionamento. Veja
+> [Migração de `assinador` para `themis-icp`](#migração-de-assinador-para-themis-icp).
+>
+> **Bird ID** (Soluti): na biblioteca e no servidor HTTP, com autorização por
+> QR code. Na imagem `ghcr.io/lcsavb/themis`, desde a primeira tag (`v0.5.0`;
+> também `:latest`). As imagens antigas `ghcr.io/lcsavb/assinador` continuam
+> disponíveis para as versões anteriores (Bird ID a partir da `v0.4.1`; a
+> `v0.4.0` não tem). Veja [Assinando com Bird ID](#assinando-com-bird-id) e o
 > [cadastro da aplicação](#cadastro-da-aplicação-no-bird-id). As assinaturas
 > geradas foram aprovadas no validador do ITI (Assinatura Eletrônica
 > Qualificada).
@@ -47,6 +57,7 @@ assine seguindo o [passo a passo](#2-assine-um-documento-passo-a-passo).
    - [Como funciona (a API HTTP)](#como-funciona-a-api-http)
    - [Variáveis de ambiente](#variáveis-de-ambiente)
    - [Desenvolvimento](#desenvolvimento)
+   - [Migração de `assinador` para `themis-icp`](#migração-de-assinador-para-themis-icp)
 
 ---
 
@@ -103,7 +114,7 @@ dá o `client_id` e o `client_secret`. Cadastre só os provedores que for usar.
      -H 'Content-Type: application/json' \
      -H 'Accept: application/json' \
      -d '{
-       "name": "assinador",
+       "name": "themis",
        "comments": "Microserviço de assinatura de PDFs via VIDaaS",
        "redirect_uris": ["push://"],
        "email": "voce@exemplo.com"
@@ -128,7 +139,7 @@ export VIDAAS_BASE_URL=https://hml-certificado.vidaas.com.br
 ```
 
 **Callback / redirect:** nenhum callback público. O fluxo é push
-(`redirect_uris: ["push://"]`) e o assinador consulta a aprovação por poll.
+(`redirect_uris: ["push://"]`) e o Themis consulta a aprovação por poll.
 
 **Cuidados**
 
@@ -164,12 +175,12 @@ e cadastrar a URL de callback. Na SafeWeb o produto se chama **API SafeID**
    [admin-safeid.safeweb.com.br/login](https://admin-safeid.safeweb.com.br/login).
 3. **Cadastre a aplicação** no painel, que gera o `client_id` e o
    `client_secret`. No mesmo cadastro, informe a URL de callback
-   `https://<seu-assinador>/v1/safeweb/callback`: é o valor de
+   `https://<seu-themis>/v1/safeweb/callback`: é o valor de
    `SAFEWEB_CALLBACK_URL` e precisa ser idêntico ao cadastrado.
 4. Configure as três variáveis abaixo e suba o servidor (comando em
    [Assinando com SafeWeb](#assinando-com-safeweb)).
 
-**Homologação × produção:** sem `SAFEWEB_BASE_URL`, o assinador usa a API de
+**Homologação × produção:** sem `SAFEWEB_BASE_URL`, o Themis usa a API de
 produção da SafeWeb PSC (`SAFEWEB_DEFAULT_BASE_URL`). A SafeWeb não documenta
 publicamente um ambiente de homologação; se receber um, aponte
 `SAFEWEB_BASE_URL` para ele.
@@ -181,14 +192,14 @@ publicamente um ambiente de homologação; se receber um, aponte
 ```bash
 export SAFEWEB_CLIENT_ID=<client_id>
 export SAFEWEB_CLIENT_SECRET=<client_secret>
-export SAFEWEB_CALLBACK_URL=https://<seu-assinador>/v1/safeweb/callback
+export SAFEWEB_CALLBACK_URL=https://<seu-themis>/v1/safeweb/callback
 # opcional: export SAFEWEB_BASE_URL=<outro ambiente>
 ```
 
 **Callback:** `SAFEWEB_CALLBACK_URL` precisa ser **público** (a SafeWeb chama
 de fora) e **pré-cadastrado** na aplicação em
 https://admin-safeid.safeweb.com.br, apontando para
-`https://<seu-assinador>/v1/safeweb/callback`.
+`https://<seu-themis>/v1/safeweb/callback`.
 
 **Cuidados**
 
@@ -217,7 +228,7 @@ real diverge dela, vale o que observamos em testes ao vivo em 2026-11-29
   assinatura** no Bird ID (veja o [passo 5](#passo-5-créditos-e-push)).
 - Uma URL **pública** para o callback (em `localhost`, um túnel: ngrok,
   cloudflared).
-- No servidor HTTP, um `ASSINADOR_API_TOKEN` (obrigatório com Bird ID).
+- No servidor HTTP, um `THEMIS_API_TOKEN` (obrigatório com Bird ID).
 
 | Ambiente | API (`BIRDID_BASE_URL`) | Portal do QR/push (`BIRDID_PORTAL_URL`) |
 |---|---|---|
@@ -234,7 +245,7 @@ curl -X POST https://api.birdid.com.br/v0/oauth/application \
   -H 'Content-Type: application/json' \
   -H 'Accept: application/json' \
   -d '{
-    "name": "assinador",
+    "name": "themis",
     "comments": "Microserviço de assinatura de PDFs via Bird ID",
     "redirect_uris": ["push://", "https://<seu-host>/v1/birdid/callback"],
     "email": "voce@exemplo.com"
@@ -263,14 +274,14 @@ ambiente.
 export BIRDID_CLIENT_ID=<client_id>
 export BIRDID_CLIENT_SECRET=<client_secret>
 export BIRDID_CALLBACK_URL=https://<seu-host>/v1/birdid/callback
-export ASSINADOR_API_TOKEN=<um-segredo-longo>   # obrigatório com Bird ID
+export THEMIS_API_TOKEN=<um-segredo-longo>   # obrigatório com Bird ID
 # só em homologação (as duas juntas):
 export BIRDID_BASE_URL=https://apihom.birdid.com.br
 export BIRDID_PORTAL_URL=https://portalapihom.birdid.com.br
 ```
 
 O `BIRDID_CALLBACK_URL` precisa ser público (em `localhost`, use um túnel) e
-deve ser uma das `redirect_uris` cadastradas. Sem `ASSINADOR_API_TOKEN` o
+deve ser uma das `redirect_uris` cadastradas. Sem `THEMIS_API_TOKEN` o
 servidor não sobe (veja [Pelo servidor HTTP](#pelo-servidor-http)). Só uma de
 `BIRDID_BASE_URL`/`BIRDID_PORTAL_URL` também impede o servidor de subir.
 
@@ -297,7 +308,7 @@ curl -X PUT https://api.birdid.com.br/v0/oauth/client_maintenance \
   -H 'Content-Type: application/json' \
   -d '{
     "client_id": "<client_id>",
-    "name": "assinador",
+    "name": "themis",
     "comments": "Microserviço de assinatura de PDFs via Bird ID",
     "email": "voce@exemplo.com",
     "redirect_uris": ["push://", "https://<seu-host>/v1/birdid/callback"]
@@ -312,9 +323,9 @@ Atualize também o `BIRDID_CALLBACK_URL` e reinicie o servidor.
 - **QR code** funciona logo após o cadastro, sem nenhuma liberação.
 - **Push** no app exige permissão pedida ao comercial da Soluti. O campo
   `can_notify` da resposta do `oauth/start` diz se está liberado; no
-  assinador, isso aparece como `push_dispatched`.
+  Themis, isso aparece como `push_dispatched`.
 - **Créditos:** cada titular precisa de créditos de assinatura no Bird ID.
-  Sem eles, o app mostra "créditos vencidos ou insuficientes" e o assinador
+  Sem eles, o app mostra "créditos vencidos ou insuficientes" e o Themis
   devolve 402 `insufficient_credits`. Quem paga (o titular ou a plataforma,
   via Wings) é acordo com a Soluti
   ([integração com sistemas](https://soluti.com.br/integracoes-sistemas/),
@@ -328,7 +339,7 @@ Atualize também o `BIRDID_CALLBACK_URL` e reinicie o servidor.
 
 #### Diferenças em relação à documentação
 
-Observado em testes ao vivo em 2026-11-29; nestes pontos, o assinador segue o
+Observado em testes ao vivo em 2026-11-29; nestes pontos, o Themis segue o
 comportamento real:
 
 - `POST /v0/oauth/signature` respondeu **201** mesmo **sem**
@@ -337,7 +348,7 @@ comportamento real:
   das `redirect_uris` cadastradas. Mesmo assim, cadastre a URL pública real do
   seu `/v1/birdid/callback`: não conte com essa tolerância.
 - Falta de créditos aparece como **401 com corpo vazio** (não como um código
-  de erro próprio); o assinador traduz para 402 `insufficient_credits`.
+  de erro próprio); o Themis traduz para 402 `insufficient_credits`.
 
 #### Documentação oficial do Bird ID
 
@@ -381,15 +392,15 @@ comportamento real:
    docker run --rm -p 8080:8080 \
      -e VIDAAS_CLIENT_ID=...  -e VIDAAS_CLIENT_SECRET=... \
      -e VIDAAS_BASE_URL=https://hml-certificado.vidaas.com.br \
-     ghcr.io/lcsavb/assinador:latest
+     ghcr.io/lcsavb/themis:latest
    ```
 
    **b) Binário pronto (Linux x86_64, estático):** baixe o `.tar.gz` em
-   [Releases](https://github.com/lcsavb/assinador/releases), e rode:
+   [Releases](https://github.com/lcsavb/themis/releases), e rode:
 
    ```bash
-   tar xzf assinador-server-*-x86_64-linux-musl.tar.gz
-   VIDAAS_CLIENT_ID=... VIDAAS_CLIENT_SECRET=... ./assinador-server
+   tar xzf themis-icp-server-*-x86_64-linux-musl.tar.gz
+   VIDAAS_CLIENT_ID=... VIDAAS_CLIENT_SECRET=... ./themis-icp-server
    ```
 
    **c) Compilando do código (precisa do Rust):**
@@ -399,10 +410,10 @@ comportamento real:
    export VIDAAS_CLIENT_SECRET=...    # do cadastro
    # homologação (opcional; sem isso, usa produção):
    export VIDAAS_BASE_URL=https://hml-certificado.vidaas.com.br
-   cargo run -p assinador-server
+   cargo run -p themis-icp-server
    ```
 
-   **`ASSINADOR_API_TOKEN`:** com Bird ID é **obrigatório** (o servidor não
+   **`THEMIS_API_TOKEN`:** com Bird ID é **obrigatório** (o servidor não
    sobe sem ele); com VIDaaS e SafeWeb é opcional. Se definido, envie
    `Authorization: Bearer <token>` em todas as chamadas (menos `/health` e as
    rotas de callback). Um provedor com configuração **parcial** impede o
@@ -421,7 +432,7 @@ As rotas exatas de cada provedor estão em
 
 ### Assinando com VIDaaS
 
-O titular aprova por **push** no app VIDaaS; o assinador consulta a aprovação
+O titular aprova por **push** no app VIDaaS; o Themis consulta a aprovação
 por poll.
 
 1. Suba o servidor com `VIDAAS_CLIENT_ID`/`VIDAAS_CLIENT_SECRET` (e
@@ -440,7 +451,7 @@ por poll.
    ```python
    import base64, time, requests
 
-   BASE = "http://localhost:8080"   # endereço do assinador-server
+   BASE = "http://localhost:8080"   # endereço do themis-icp-server
    CPF  = "12345678900"             # CPF habilitado na VIDaaS (só dígitos)
    PDF  = "contrato.pdf"            # PDF que você quer assinar
 
@@ -479,10 +490,10 @@ por poll.
    > que **gera um PDF de teste** automaticamente (não precisa ter um PDF à mão):
    > `python3 scripts/smoke_test.py <CPF>`.
 
-   Se o servidor tiver `ASSINADOR_API_TOKEN`, envie
+   Se o servidor tiver `THEMIS_API_TOKEN`, envie
    `Authorization: Bearer <token>` em todas as chamadas (no script, passe
    `headers={"Authorization": f"Bearer {API_TOKEN}"}` em cada `requests.*`;
-   no `smoke_test.py`, use `--token <ASSINADOR_API_TOKEN>`).
+   no `smoke_test.py`, use `--token <THEMIS_API_TOKEN>`).
 
 4. Valide o `assinado.pdf` em https://validar.iti.gov.br.
 
@@ -494,18 +505,18 @@ Pontos importantes:
 - Dá para assinar **vários PDFs de uma vez**: mande mais objetos em `documents`;
   voltam casados pelo `id`.
 - Precisa de metadados no PDF (ex.: campos ICP-Brasil)? Injete-os **antes** de
-  enviar — o assinador assina exatamente os bytes que você manda.
+  enviar — o Themis assina exatamente os bytes que você manda.
 
 ### Assinando com SafeWeb
 
 Usa o fluxo de **Certificado de Atributo** da SafeWeb PSC: o titular aprova no
-app **SafeID** e a SafeWeb **chama de volta** o assinador (não há poll do lado
-dela). O assinador guarda o resultado em memória por 10 minutos e você consulta
+app **SafeID** e a SafeWeb **chama de volta** o Themis (não há poll do lado
+dela). O Themis guarda o resultado em memória por 10 minutos e você consulta
 por poll, como na VIDaaS.
 
 > ⚠️ O `SAFEWEB_CALLBACK_URL` precisa ser **público** (a SafeWeb chama de fora)
 > e **pré-cadastrado** na aplicação em https://admin-safeid.safeweb.com.br.
-> Aponte-o para `https://<seu-assinador>/v1/safeweb/callback`. Rodando em
+> Aponte-o para `https://<seu-themis>/v1/safeweb/callback`. Rodando em
 > `localhost`, use um túnel (ngrok, cloudflared).
 >
 > Como o estado fica em memória, rode **uma instância só**; um restart descarta
@@ -516,8 +527,8 @@ por poll, como na VIDaaS.
    ```bash
    docker run --rm -p 8080:8080 \
      -e SAFEWEB_CLIENT_ID=... -e SAFEWEB_CLIENT_SECRET=... \
-     -e SAFEWEB_CALLBACK_URL=https://<seu-assinador>/v1/safeweb/callback \
-     ghcr.io/lcsavb/assinador:latest
+     -e SAFEWEB_CALLBACK_URL=https://<seu-themis>/v1/safeweb/callback \
+     ghcr.io/lcsavb/themis:latest
    ```
 
 2. Inicie, espere a aprovação no app SafeID, troque o `identifier_ca` (com a
@@ -547,7 +558,7 @@ Pontos importantes (rotas em [Rotas da SafeWeb](#rotas-da-safeweb)):
 
 - `push_dispatched: false` significa que a SafeWeb aceitou o pedido mas não
   enviou push — em geral o CPF não tem dispositivo SafeID cadastrado.
-- `cert_password` é a senha do certificado em nuvem; o assinador não a guarda.
+- `cert_password` é a senha do certificado em nuvem; o Themis não a guarda.
 - No passo 3 (`exchange`), 401 `wrong_password` significa senha do certificado
   incorreta (ou segundo fator, quando exigido): peça a senha de novo. Já 401
   `unauthorized` indica credenciais da aplicação recusadas, não erro de senha.
@@ -564,8 +575,7 @@ Pontos importantes (rotas em [Rotas da SafeWeb](#rotas-da-safeweb)):
 ### Assinando com Bird ID
 
 O Bird ID (Soluti) funciona de dois jeitos: pelo **servidor HTTP** (rotas
-`/v1/birdid/...`, desde o `assinador-server` 0.4.1, imagem `v0.4.1`; a
-`v0.4.0` não tem Bird ID) ou direto pela
+`/v1/birdid/...`; na imagem `ghcr.io/lcsavb/themis`, desde a `v0.5.0`) ou direto pela
 **biblioteca Rust** (`BirdIdSigner`, veja [Pela biblioteca](#pela-biblioteca)).
 O cadastro da aplicação, que dá o `client_id`/`client_secret`, está em
 [Cadastro da aplicação no Bird ID](#cadastro-da-aplicação-no-bird-id).
@@ -587,14 +597,14 @@ guarda o access token em memória até você retirá-lo. O laço do cliente é o
 mesmo dos outros provedores: `start → poll → exchange → sign`. Rotas, erros e
 respostas do callback em [Rotas do Bird ID](#rotas-do-bird-id).
 
-1. Suba o servidor só com Bird ID (produção), **com** `ASSINADOR_API_TOKEN`:
+1. Suba o servidor só com Bird ID (produção), **com** `THEMIS_API_TOKEN`:
 
    ```bash
    docker run --rm -p 8080:8080 \
      -e BIRDID_CLIENT_ID=<client_id> -e BIRDID_CLIENT_SECRET=<client_secret> \
      -e BIRDID_CALLBACK_URL=https://<seu-host>/v1/birdid/callback \
-     -e ASSINADOR_API_TOKEN=<um-segredo-longo> \
-     ghcr.io/lcsavb/assinador:v0.4.1
+     -e THEMIS_API_TOKEN=<um-segredo-longo> \
+     ghcr.io/lcsavb/themis:v0.5.0
    ```
 
    Para homologação, acrescente `-e BIRDID_BASE_URL=https://apihom.birdid.com.br
@@ -602,11 +612,11 @@ respostas do callback em [Rotas do Bird ID](#rotas-do-bird-id).
 
 2. Inicie, mostre o QR code, espere a aprovação, retire o token e assine.
    Partindo do script da VIDaaS (mesmos `BASE`, `CPF` e `pdf_b64`;
-   `API_TOKEN` é o `ASSINADOR_API_TOKEN`):
+   `API_TOKEN` é o `THEMIS_API_TOKEN`):
 
    ```python
    s = requests.Session()
-   s.headers["Authorization"] = f"Bearer {API_TOKEN}"  # o ASSINADOR_API_TOKEN
+   s.headers["Authorization"] = f"Bearer {API_TOKEN}"  # o THEMIS_API_TOKEN
    r = s.post(f"{BASE}/v1/birdid/auth/start", json={"cpf": CPF}).json()
    state = r["state"]
    print("Escaneie no app Bird ID:", r["qr_code"], "desafio:", r["challenge"])
@@ -624,7 +634,7 @@ respostas do callback em [Rotas do Bird ID](#rotas-do-bird-id).
    pacote Python `qrcode` ou o programa `qrencode` estiver instalado):
 
    ```bash
-   python3 scripts/smoke_test.py <CPF> --provider birdid --token <ASSINADOR_API_TOKEN>
+   python3 scripts/smoke_test.py <CPF> --provider birdid --token <THEMIS_API_TOKEN>
    ```
 
 3. Valide o PDF assinado em https://validar.iti.gov.br (só em **produção**: os
@@ -646,22 +656,28 @@ Pontos importantes:
   callback de recusa do titular: sem aprovação, a autorização expira.
 - Autorizações ficam em memória por **10 minutos**; rode **uma instância só**
   (um restart descarta as pendentes e os tokens ainda não retirados).
-- Com Bird ID, o **`ASSINADOR_API_TOKEN` é obrigatório**: o servidor recusa
+- Com Bird ID, o **`THEMIS_API_TOKEN` é obrigatório**: o servidor recusa
   subir sem ele. O `state` é o `short_token`, que aparece no QR code; sem o
   token de API, qualquer pessoa que visse o QR poderia chamar o `exchange` e
   levar o access token. (VIDaaS e SafeWeb continuam sem essa exigência.)
 - Só a rota `/v1/birdid/callback` é pública; as demais exigem o
-  `ASSINADOR_API_TOKEN`. Recomenda-se limitar requisições por IP nessa rota no
+  `THEMIS_API_TOKEN`. Recomenda-se limitar requisições por IP nessa rota no
   proxy reverso.
 
 <a id="pela-biblioteca"></a>
 
 ### Pela biblioteca (Rust)
 
-Quem prefere Rust pode usar o crate `assinador` direto, sem o servidor HTTP.
+Quem prefere Rust pode usar o crate `themis-icp` direto, sem o servidor HTTP:
+
+```toml
+[dependencies]
+themis-icp = "0.5"
+```
+
 O exemplo da `VidaasSigner`, o resumo do fluxo da `SafeWebSigner` e o exemplo
 completo da `BirdIdSigner` estão em
-[`crates/assinador/README.md`](crates/assinador/README.md).
+[`crates/themis-icp/README.md`](crates/themis-icp/README.md).
 As credenciais são as mesmas da [seção 1](#1-cadastre-sua-aplicação-em-cada-provedor).
 
 #### Bird ID na biblioteca
@@ -700,7 +716,7 @@ própria aplicação.
   "Assinatura Eletrônica Qualificada" em teste de produção.
 
 Exemplo em Rust em
-[`crates/assinador/README.md`](crates/assinador/README.md#bird-id). Para
+[`crates/themis-icp/README.md`](crates/themis-icp/README.md#bird-id). Para
 testar ao vivo sem escrever código, o exemplo `birdid_live` sobe um listener
 mínimo para o callback:
 
@@ -708,7 +724,7 @@ mínimo para o callback:
 ngrok http 8089      # noutro terminal; anote o host público
 export BIRDID_CLIENT_ID=... BIRDID_CLIENT_SECRET=...
 export BIRDID_CALLBACK_URL=https://<host>/v1/birdid/callback
-cargo run -p assinador --example birdid_live -- <CPF> --out signed-birdid.pdf
+cargo run -p themis-icp --example birdid_live -- <CPF> --out signed-birdid.pdf
 ```
 
 Ele mostra o QR code e o desafio, espera o callback, troca o token, assina um
@@ -738,7 +754,7 @@ Rotas, erros, variáveis de ambiente e desenvolvimento.
 
 Um provedor com configuração **parcial** (ex.: `SAFEWEB_CLIENT_ID` sem
 `SAFEWEB_CALLBACK_URL`, ou só uma de `BIRDID_BASE_URL`/`BIRDID_PORTAL_URL`) impede o servidor de subir, em vez de desligá-lo em
-silêncio. Com `ASSINADOR_API_TOKEN` definido, envie
+silêncio. Com `THEMIS_API_TOKEN` definido, envie
 `Authorization: Bearer <token>` em todas as chamadas (menos `/health` e os
 callbacks).
 
@@ -844,8 +860,8 @@ do titular); traz só o passo e o status, ex.:
 | `BIRDID_CALLBACK_URL` | para Bird ID | — | URL pública de `/v1/birdid/callback` |
 | `BIRDID_BASE_URL` | não (junto com `BIRDID_PORTAL_URL`) | `https://api.birdid.com.br` | API do Bird ID (homologação: `https://apihom.birdid.com.br`) |
 | `BIRDID_PORTAL_URL` | não (junto com `BIRDID_BASE_URL`) | `https://portalapi.birdid.com.br` | portal do QR/push (homologação: `https://portalapihom.birdid.com.br`) |
-| `ASSINADOR_API_TOKEN` | para Bird ID (nos demais, opcional) | — | com Bird ID configurado, o servidor não sobe sem ele; se definido, exigido como `Authorization: Bearer <token>` em todas as rotas, menos `/health`, `/v1/safeweb/callback` e `/v1/birdid/callback` |
-| `ASSINADOR_BIND` | não | `0.0.0.0:8080` | endereço de escuta do servidor |
+| `THEMIS_API_TOKEN` | para Bird ID (nos demais, opcional) | — | com Bird ID configurado, o servidor não sobe sem ele; se definido, exigido como `Authorization: Bearer <token>` em todas as rotas, menos `/health`, `/v1/safeweb/callback` e `/v1/birdid/callback`. O nome antigo `ASSINADOR_API_TOKEN` ainda é aceito (com aviso de descontinuação no log) |
+| `THEMIS_BIND` | não | `0.0.0.0:8080` | endereço de escuta do servidor. O nome antigo `ASSINADOR_BIND` ainda é aceito (com aviso) |
 
 ### Desenvolvimento
 
@@ -855,4 +871,30 @@ cargo clippy   # lint
 ```
 
 A biblioteca Rust pode ser usada diretamente — veja
-[`crates/assinador/README.md`](crates/assinador/README.md).
+[`crates/themis-icp/README.md`](crates/themis-icp/README.md).
+
+### Migração de `assinador` para `themis-icp`
+
+A 0.5.0 só troca nomes; VIDaaS, SafeWeb e Bird ID funcionam igual.
+
+| Antes (0.4) | Agora (0.5) |
+|---|---|
+| crate `assinador` | crate `themis-icp` (`use themis_icp::...`) |
+| binário `assinador-server` | binário `themis-icp-server` |
+| imagem `ghcr.io/lcsavb/assinador` (continua disponível para as versões antigas) | imagem `ghcr.io/lcsavb/themis` (ex.: `:v0.5.0`) |
+| `ASSINADOR_API_TOKEN` | `THEMIS_API_TOKEN` (o antigo ainda funciona, com aviso) |
+| `ASSINADOR_BIND` | `THEMIS_BIND` (o antigo ainda funciona, com aviso) |
+
+Na biblioteca, há dois caminhos:
+
+- trocar a dependência para `themis-icp = "0.5"` e os `use assinador::...`
+  por `use themis_icp::...`; ou
+- manter o código e só renomear a dependência no `Cargo.toml`:
+
+  ```toml
+  assinador = { package = "themis-icp", version = "0.5" }
+  ```
+
+O crate `assinador` 0.4.0 continua no crates.io, mas não recebe versões
+novas. Filtros de log por alvo mudam de `assinador` para `themis_icp`
+(ex.: `RUST_LOG=themis_icp=debug`).
