@@ -1,7 +1,9 @@
 # Assinador: Bird ID (Soluti/VaultID) como terceiro provedor
 
 **Data:** 2026-11-29
-**Status:** design aprovado pelo usuário em 2026-11-29 (pré-implementação)
+**Status:** design aprovado pelo usuário em 2026-11-29; implementado **só na
+biblioteca** (o servidor ficou de fora, ver seção 9) e validado no ITI em
+produção em 2026-11-29 (seção 14)
 **Versão alvo do crate:** 0.4.0
 **Plano de implementação:** `docs/superpowers/plans/2026-11-29-birdid-provider.md`
 
@@ -511,6 +513,17 @@ Regras do fluxo:
 
 ## 9. Servidor (`assinador-server`)
 
+> **Fora do escopo entregue (decisão do usuário, 2026-11-29).** Esta seção
+> inteira (rotas, `PendingStore`, variáveis `BIRDID_*` no servidor, caminho do
+> callback) **não foi implementada**: o `assinador-server` não mudou na 0.4.0.
+> O Bird ID é entregue só na biblioteca. Receber o callback, guardar o CPF de
+> quem iniciou junto do `short_token`, chamar `BirdIdSigner::exchange` e
+> guardar o access token são responsabilidades do integrador (o RX; ver
+> seção 13). O texto abaixo fica como referência para uma versão futura do
+> servidor. Se voltar, o store do Bird ID seria próprio (`birdid_pending.rs`),
+> sem tornar genérico o `PendingStore` da SafeWeb (regra de não mudar
+> VIDaaS/SafeWeb).
+
 ### 9.1 Rotas
 
 | Rota | Proteção | Corpo → resposta |
@@ -744,7 +757,10 @@ que só grava.
 4. **Ao vivo:** `assinador-server` local com as `BIRDID_*` reais, ngrok
    expondo `/v1/birdid/callback`, e `scripts/smoke_test.py --provider birdid`,
    que imprime o QR no terminal (ou o link `birdid://`), espera a aprovação,
-   troca o token, assina e grava o PDF.
+   troca o token, assina e grava o PDF. *(Como o servidor ficou fora do
+   escopo, o teste ao vivo foi feito pela biblioteca: exemplo
+   `crates/assinador/examples/birdid_live.rs`, com um listener HTTP mínimo
+   para o callback, e `scripts/check_pades.sh` para as conferências externas.)*
 5. **Validação final:** enviar o PDF assinado **em produção, com um
    certificado Bird ID real**, a https://validar.iti.gov.br. Homologação serve
    para testar o protocolo, não a cadeia.
@@ -758,6 +774,13 @@ Valid (seção 5.1): mesma lista de atributos, mesmo OID e mesmo hash de políti
 três variantes novas de erro, MSRV 1.88, `PendingStore` genérico no servidor (não é
 API pública do crate), dependências novas. **A tag e a publicação no crates.io
 ficam fora do plano**: o lançamento é decidido depois, pelo usuário.
+
+*Como entregue:* a 0.4.0 é só da biblioteca. O servidor ficou de fora por
+decisão do usuário (seção 9), então não há `PendingStore` novo nem rotas
+`/v1/birdid/*`; o `assinador-server` continua em 0.3.0. O `CHANGELOG.md`
+registra ainda o `aes` fixado em 0.9.2 no `Cargo.lock` (MSRV 1.88) e o aviso
+RUSTSEC-2023-0071 do `rsa` (só usamos chaves públicas). O callback, as
+pendências e a troca ficam no integrador, conforme os próximos passos abaixo.
 
 **Próximos passos no RX** (fora deste plano; nada no RX foi alterado):
 
@@ -785,14 +808,37 @@ ficam fora do plano**: o lançamento é decidido depois, pelo usuário.
 | R1 | ~~O token do fluxo QR poderia não servir para usar a chave.~~ **Resolvido:** o 401 era falta de créditos do titular; com créditos, o token do portal assina normalmente. | O erro de créditos tem mensagem própria (seção 10). |
 | R2 | ~~O formato `RAW` pode não aplicar `DigestInfo`.~~ **Resolvido:** é PKCS#1 v1.5 completo (verificado com `openssl`). | A conferência local continua obrigatória. |
 | R3 | ~~Codificação do campo `hash`.~~ **Resolvido:** hexadecimal. | — |
-| R4 | O verificador do ITI pode exigir algo além do que a Valid grava, ou tratar `PBAD.PAdES` diferente do esperado. | Validação manual em produção. Alternativa pronta: perfil `ETSI_CADES_AD_RB`. |
-| **R5** | **O Bird assina com certificado vencido.** No fluxo QR vêm todos os certificados da conta (dois no teste, um vencido desde 2023), e `/signature` respondeu 201 para os dois. | Seleção obrigatória do certificado válido (seção 7.2), com teste dedicado usando uma fixture vencida. É o risco de maior impacto que depende só do nosso código. |
+| R4 | ~~O verificador do ITI pode exigir algo além do que a Valid grava, ou tratar `PBAD.PAdES` diferente do esperado.~~ **Resolvido em 2026-11-29:** o ITI aprovou a assinatura com `/SubFilter /PBAD.PAdES` (ver "Resultado ao vivo" abaixo). | O perfil `ETSI_CADES_AD_RB` continua disponível, mas não é necessário. |
+| **R5** | **O Bird assina com certificado vencido.** No fluxo QR vêm todos os certificados da conta (dois no teste, um vencido desde 2023), e `/signature` respondeu 201 para os dois. | Seleção obrigatória do certificado válido (seção 7.2), com teste dedicado usando uma fixture vencida. É o risco de maior impacto que depende só do nosso código. **Mitigado e confirmado ao vivo em 2026-11-29:** a seleção escolheu o certificado válido e descartou o vencido. |
 | R6 | Falta de créditos e token expirado parecem dar o mesmo sinal (401 com corpo vazio). | Mensagem que cita as duas causas; regra numa função só; pergunta P1. |
 | R7 | Certificados de homologação fora da cadeia ICP-Brasil. | Validação final só em produção. |
 | R8 | Dependências da geração anterior do RustCrypto. | Uso confinado a `pades/`; migração registrada. |
 | R9 | PDFs incomuns (AcroForm indireto, `/Annots` indireto, assinaturas prévias). | Tratados e testados; o que não for suportado vira `InvalidDocument`, nunca um PDF corrompido. |
 | R10 | Política v1.3 revogada antes de 2037. | Constante única em `pades/policy.rs`; trocar exige nova versão do crate. |
 | R11 | Callback falso provoca chamadas de saída ao Bird; latência da troca dentro do callback. | Aceito, com limites (seção 11). Um callback falso **não** queima mais a pendência. |
+
+### Resultado ao vivo (2026-11-29, produção)
+
+Teste com o certificado Bird ID real do usuário (e-CPF A3, em nuvem), pela
+biblioteca (exemplo `birdid_live`), sem o servidor:
+
+1. QR code escaneado no app Bird ID → callback recebido via ngrok →
+   `exchange` com validade de 7 dias (`expires_in` = 604800 s).
+2. `certificate-discovery` devolveu os dois certificados da conta; a seleção
+   escolheu o válido e descartou o vencido (R5).
+3. Assinatura em 3,0 s; `verify_integrity` OK.
+4. Conferência externa: `qpdf --check` OK; `openssl cms -verify` "Verification
+   successful". Estrutura igual à da Valid (seção 5.1): SignedData v1, SHA-256,
+   `eContent` ausente, quatro atributos assinados (`contentType`,
+   `messageDigest`, `sigPolicyId`, `signingCertificateV2`), `sha256WithRSA`.
+5. **validar.iti.gov.br: "Assinatura aprovada", "Assinatura Eletrônica
+   Qualificada"** (MP 2.200-2/01, Lei 14.063/20).
+
+Consequências: o critério de sucesso (seção 3, decisão 2: mesmo tipo de
+assinatura da Valid e aprovação no verificador do ITI) foi atingido; o risco
+principal do projeto, de o ITI recusar a assinatura montada localmente, e o R4
+(`PBAD.PAdES`) estão **resolvidos**. O perfil padrão do Bird ID continua
+`ICP_BRASIL_AD_RB`. O PDF assinado não é versionado (contém dados do titular).
 
 ### Perguntas que só a Soluti responde
 

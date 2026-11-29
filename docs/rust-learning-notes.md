@@ -1335,3 +1335,53 @@ sample is checked with `openssl cms -verify` on the CMS and the bytes covered by
 runs integration tests with the **crate** directory as the working directory,
 so `PADES_SAMPLES_DIR` must be an absolute path to land in the workspace
 `target/`.
+
+## Bird ID — Task 15 — Release 0.4.0: versioning, MSRV and the live result
+
+### The live result (2026-11-29, production)
+The library path was tested end to end with a real Bird ID e-CPF A3 (cloud)
+certificate, using the `birdid_live` example (no server): QR scanned → callback
+through ngrok → `exchange` (token for 604800 s) → `certificate-discovery`
+returned both certificates of the account and the selection **picked the valid
+one and skipped the expired one** → signed in 3.0 s → `verify_integrity` OK →
+`qpdf --check` OK, `openssl cms -verify` OK → **validar.iti.gov.br: "Assinatura
+aprovada", "Assinatura Eletrônica Qualificada"** (MP 2.200-2/01, Lei 14.063/20).
+So the PAdES built locally by the `pades` module, with `/SubFilter
+/PBAD.PAdES`, is accepted by the official validator (spec risk R4 closed).
+
+### Semver before 1.0 and `#[non_exhaustive]`
+Cargo treats `0.x` versions specially: `0.3 → 0.4` is a *breaking* bump
+(`assinador = "0.3"` will not pick up 0.4.0), while `0.4.0 → 0.4.1` is
+compatible. We bumped the minor because the MSRV went up and the public enums
+gained variants. Adding a variant is normally breaking (an exhaustive `match`
+stops compiling), but `SigningError` and `DocumentSigningError` were already
+`#[non_exhaustive]`:
+```rust
+#[non_exhaustive]
+pub enum SigningError { /* ..., */ HolderMismatch, InsufficientCredits(Rejection) }
+```
+Outside the crate, the compiler forces every `match` on them to have a `_ =>`
+arm, so code written against 0.3 keeps compiling against 0.4. Inside the crate
+the attribute has no effect (the crate itself can still match exhaustively).
+
+### `rust-version` (MSRV) and pinning a transitive dependency
+`rust-version = "1.88"` in `Cargo.toml` is a promise: the crate compiles with
+Rust 1.88 or newer (the CI `msrv` job checks it). But dependencies have their
+own `rust-version`, and `aes 0.9.3+` (pulled in by `lopdf`) declares 1.89. Our
+`Cargo.lock` pins it:
+```bash
+cargo update -p aes --precise 0.9.2   # rust-version 1.85
+```
+`Cargo.lock` is not published with a library, so downstream users on exactly
+1.88 must pin it too, or set `[resolver] incompatible-rust-versions =
+"fallback"` in `.cargo/config.toml` (Cargo then prefers versions whose
+`rust-version` fits the toolchain). That is why the release avoids a broad
+`cargo update`: it would silently undo the pin.
+
+### Bumping the version only changes the lockfile entry
+Changing `version = "0.4.0"` in `crates/assinador/Cargo.toml` updates the
+crate's own entry in `Cargo.lock` the next time Cargo resolves (any `cargo
+build`/`metadata`), without touching the other entries. The server depends on
+the library by `path = "../assinador"` with no version requirement, so it needs
+no change. No git tag and no `cargo publish` were done: releasing is a separate
+decision.

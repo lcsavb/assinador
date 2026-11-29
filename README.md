@@ -1,8 +1,10 @@
 # assinador
 
-Assinatura digital de PDFs via **VIDaaS** ou **SafeWeb** (ICP-Brasil).
+Assinatura digital de PDFs via **VIDaaS**, **SafeWeb** ou **Bird ID**
+(ICP-Brasil).
 
-- `crates/assinador` — biblioteca Rust (`VidaasSigner`, `SafeWebSigner`).
+- `crates/assinador` — biblioteca Rust (`VidaasSigner`, `SafeWebSigner`,
+  `BirdIdSigner`).
 - `crates/assinador-server` — microserviço HTTP que expõe a assinatura para
   **qualquer linguagem** (você fala HTTP/JSON, não Rust).
 
@@ -13,7 +15,11 @@ estiverem definidas (um ou os dois). O passo a passo abaixo é o da VIDaaS; o
 da SafeWeb está em [Assinando com SafeWeb](#assinando-com-safeweb) e o cadastro
 em [Cadastro da aplicação na SafeWeb](#cadastro-da-aplicação-na-safeweb).
 
-> 🆕 **0.3.0** muda o contrato da API (biblioteca e HTTP). Veja o
+> 🆕 **0.4.0** traz o **Bird ID** (Soluti), por enquanto **só na biblioteca**:
+> o servidor HTTP continua com VIDaaS e SafeWeb. Veja
+> [Assinando com Bird ID](#assinando-com-bird-id-biblioteca).
+>
+> **0.3.0** muda o contrato da API (biblioteca e HTTP). Veja o
 > [CHANGELOG](CHANGELOG.md) antes de atualizar.
 
 ---
@@ -220,6 +226,81 @@ r = requests.post(f"{BASE}/v1/sign", json={
     "documents": [{"id": "doc-1", "alias": "contrato", "pdf_base64": pdf_b64}],
 }).json()
 ```
+
+---
+
+## Assinando com Bird ID (biblioteca)
+
+O Bird ID (Soluti) está disponível **só na biblioteca Rust** (`BirdIdSigner`).
+O `assinador-server` não tem rotas nem variáveis do Bird ID: quem integra
+recebe o callback, guarda as pendências e o token na própria aplicação.
+
+O titular autoriza escaneando um **QR code** no app Bird ID (ou por push,
+quando o Bird ID libera para a aplicação); o Bird ID então faz `POST` no
+`callback_url` da aplicação com um JWT, e a biblioteca troca esse JWT pelo
+access token. Não há poll do lado do Bird ID.
+
+> ⚠️ O `BIRDID_CALLBACK_URL` precisa ser **público** (o Bird ID chama de
+> fora). Rodando em `localhost`, use um túnel (ngrok, cloudflared). O titular
+> precisa de **créditos de assinatura** no Bird ID.
+
+| Passo | Chamada | Resultado |
+|---|---|---|
+| 1 | `BirdIdSigner::begin_authorization(cpf, lifetime_secs)` | `BirdIdAuthorization {short_token, qr_code, challenge, auth_ttl, push_dispatched}` |
+| — | *(Bird ID → `POST` no `BIRDID_CALLBACK_URL` `{token, short_token}`)* | |
+| 2 | `BirdIdCallback::outcome()` (no handler do callback) | `Approved {short_token, token}` ou `Invalid(motivo)` |
+| 3 | `BirdIdSigner::exchange(token, cpf_de_quem_iniciou)` | `AccessToken {value, expires_in}` |
+| 4 | `sign_documents(access_token, documentos)` (`DocumentSigningPort`) | PDFs assinados, na ordem de entrada |
+
+- Mostre o `qr_code` (link `birdid://...`) como QR code, junto do `challenge`:
+  o titular confere esse número no app. `push_dispatched: false` não é erro;
+  o QR code continua valendo.
+- Guarde o CPF de quem iniciou junto do `short_token`. No `exchange`, passe
+  esse CPF, **nunca** um valor vindo do callback: se o titular autenticado for
+  outro (alguém escaneou o QR errado), o `exchange` falha com
+  `HolderMismatch`.
+- O access token vale o que foi pedido em `lifetime_secs` (7 dias =
+  604800 s). Vencido, o titular escaneia outro QR.
+- O Bird ID **aceita assinar com certificado vencido**: a biblioteca escolhe
+  sozinha o certificado válido da conta e nunca usa um vencido.
+- A assinatura é PAdES AD-RB montada **localmente** (o Bird ID só assina o
+  hash) e conferida com o certificado antes de o PDF ser devolvido. Vários
+  PDFs usam uma chamada só ao Bird ID.
+- Falta de créditos (ou sessão expirada, que dá o mesmo sinal) vira
+  `InsufficientCredits`. PDF de entrada criptografado ou ilegível vira
+  `InvalidDocument`.
+- O `/SubFilter` é `PBAD.PAdES`, igual ao da Valid. Leitores genéricos
+  (`pdfsig`, alguns visualizadores) não o reconhecem; o verificador do ITI
+  ([validar.iti.gov.br](https://validar.iti.gov.br)) aprovou a assinatura como
+  "Assinatura Eletrônica Qualificada" em teste de produção.
+
+Exemplo em Rust em
+[`crates/assinador/README.md`](crates/assinador/README.md#bird-id). Para
+testar ao vivo sem escrever código, o exemplo `birdid_live` sobe um listener
+mínimo para o callback:
+
+```bash
+ngrok http 8089      # noutro terminal; anote o host público
+export BIRDID_CLIENT_ID=... BIRDID_CLIENT_SECRET=...
+export BIRDID_CALLBACK_URL=https://<host>/v1/birdid/callback
+cargo run -p assinador --example birdid_live -- <CPF> --out signed-birdid.pdf
+```
+
+Ele mostra o QR code e o desafio, espera o callback, troca o token, assina um
+PDF de teste (ou `--pdf in.pdf`), confere a assinatura e grava o arquivo. Para
+homologação, defina também `BIRDID_BASE_URL` e `BIRDID_PORTAL_URL` (as duas
+juntas). As conferências externas das amostras PAdES (qpdf, pdfsig,
+`openssl cms -verify`) estão em [`scripts/check_pades.sh`](scripts/check_pades.sh).
+
+| Variável (biblioteca) | Obrigatória | Default |
+|---|---|---|
+| `BIRDID_CLIENT_ID` | sim | — |
+| `BIRDID_CLIENT_SECRET` | sim | — |
+| `BIRDID_CALLBACK_URL` | sim | — |
+| `BIRDID_BASE_URL` | não (junto com a de baixo) | `https://api.birdid.com.br` |
+| `BIRDID_PORTAL_URL` | não (junto com a de cima) | `https://portalapi.birdid.com.br` |
+
+> ⚠️ `client_id`/`client_secret` são credenciais: **nunca** comite no repositório.
 
 ---
 
