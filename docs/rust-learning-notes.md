@@ -995,3 +995,53 @@ compiler checks none is forgotten.
 `impl fmt::Debug for BirdIdConfig` uses `f.debug_struct("BirdIdConfig")`
 with `.field("client_secret", &"***")`, keeping the usual `{:?}` shape
 without the secret.
+
+## Bird ID — Task 8 — `BirdIdClient` (discovery and authorization)
+
+### `#[serde(default)]` instead of `Option<T>`
+`OAuthStartResponse` marks `challenge`, `can_notify`, `notified` and
+`auth_ttl` with `#[serde(default)]`: when the key is missing the field gets
+`Default::default()` (`""`, `false`, `0`) instead of failing. Use it when
+"absent" and "the neutral value" mean the same thing — "no `can_notify`" is
+"cannot notify". Use `Option<T>` when absence must stay visible, as with the
+holder fields below. Unknown keys (`ws_token`, `client_name`, the misspelled
+`envionment`) are ignored by default, so no field is needed for them.
+
+### Why not `#[serde(alias)]` for the holder's CPF
+The portal sends `username`; the API's token endpoint sends
+`authorized_identification`. `#[serde(alias = "authorized_identification")]`
+would accept either — but a response carrying *both* fails with
+"duplicate field". So `OAuthTokenResponse` has two `Option<String>` fields
+and an accessor that coalesces them:
+
+```rust
+pub fn holder(&self) -> Option<&str> {
+    [&self.username, &self.authorized_identification]
+        .into_iter()
+        .filter_map(|field| field.as_deref())
+        .find(|value| !value.is_empty())
+}
+```
+
+`as_deref` turns `&Option<String>` into `Option<&str>` without cloning;
+returning `Option<&str>` borrows from `self`.
+
+### A generic `send<T: DeserializeOwned>`
+All four calls share one `send` that maps transport failures, HTTP error
+statuses and bad JSON. It is generic over the response type: `T:
+DeserializeOwned` is a *trait bound* — "any type serde can build from owned
+data". The caller picks `T` by the annotation on the result
+(`let found: UserDiscoveryResponse = self.send(req, "user-discovery").await?;`)
+or explicitly with turbofish (`send::<serde_json::Value>(..)`). The compiler
+generates one copy of `send` per `T` (monomorphization).
+
+### `&'static str` for the step name
+`step: &'static str` accepts only string literals (or other data living for
+the whole program). The step travels inside `Rejection` and into logs, so it
+must not borrow from anything temporary; and it can be compared with
+`matches!(step, "certificate-discovery" | "signature")` at no cost.
+
+### No `Debug` on a type that carries a token
+`OAuthTokenResponse` deliberately does not derive `Debug`: `{:?}` on it would
+print the access token. Without the impl, any attempt to log it with `{:?}`
+fails at compile time — the type system enforces the "never log tokens" rule.

@@ -27,6 +27,15 @@ pub enum SigningError {
     /// O provedor respondeu com um status HTTP de erro.
     #[error("{0}")]
     Rejected(Rejection),
+    /// Bird ID: o CPF devolvido na troca do token não é o do titular esperado
+    /// (outra pessoa escaneou o QR code).
+    #[error("O certificado autenticado não pertence ao CPF informado")]
+    HolderMismatch,
+    /// Bird ID recusou o uso da chave (`certificate-discovery` ou `signature`)
+    /// com o sinal provisório de falta de créditos; um token expirado pode dar
+    /// o mesmo sinal, daí a mensagem citar as duas causas.
+    #[error("O Bird ID recusou o uso do certificado: créditos de assinatura vencidos ou insuficientes (ou sessão expirada)")]
+    InsufficientCredits(Rejection),
 }
 
 /// Resposta HTTP de erro do provedor de assinatura.
@@ -148,6 +157,20 @@ pub(crate) mod tests {
             SigningError::BadRequest("hash inválido".into()).to_string(),
             "hash inválido"
         );
+    }
+
+    #[test]
+    fn displays_birdid_messages_without_the_body() {
+        assert_eq!(
+            SigningError::HolderMismatch.to_string(),
+            "O certificado autenticado não pertence ao CPF informado"
+        );
+        let err = SigningError::InsufficientCredits(Rejection::new("signature", 401, "CPF 12345678900"));
+        assert_eq!(
+            err.to_string(),
+            "O Bird ID recusou o uso do certificado: créditos de assinatura vencidos ou insuficientes (ou sessão expirada)"
+        );
+        assert!(!format!("{err:?}").contains("12345678900"), "{err:?}");
     }
 
     #[test]
