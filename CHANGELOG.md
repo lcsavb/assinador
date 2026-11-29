@@ -1,9 +1,11 @@
 # Changelog
 
-## assinador-server 0.4.0
+## assinador-server 0.4.1
 
-Versão só do **servidor HTTP** (`assinador-server`, imagem Docker), que passa
-a ter o Bird ID. A biblioteca `assinador` continua na 0.4.0 (já publicada; o
+Versão só do **servidor HTTP** (`assinador-server`), que passa a ter o Bird
+ID. Sai na tag `v0.4.1` (imagem `ghcr.io/lcsavb/assinador:v0.4.1`, e
+`:latest` dessa versão em diante). A imagem `ghcr.io/lcsavb/assinador:v0.4.0`
+**não** tem Bird ID. A biblioteca `assinador` continua na 0.4.0 (já publicada; o
 servidor usa o `BirdIdSigner` dela sem mudanças). VIDaaS e SafeWeb não mudam:
 rotas, JSON e textos de erro são os mesmos.
 
@@ -58,8 +60,8 @@ rotas, JSON e textos de erro são os mesmos.
 ## 0.4.0
 
 Versão da **biblioteca** (`assinador`). O servidor HTTP (`assinador-server`)
-não mudou nesta versão; o Bird ID chegou a ele no `assinador-server` 0.4.0
-(acima).
+não mudou nesta versão; o Bird ID chegou a ele no `assinador-server` 0.4.1
+(acima; a imagem `v0.4.0` não tem Bird ID).
 
 ### Provedores
 

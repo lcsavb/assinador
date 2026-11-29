@@ -18,8 +18,10 @@ do Bird ID em [Assinando com Bird ID](#assinando-com-bird-id) (cadastro em
 [Cadastro da aplicação no Bird ID](#cadastro-da-aplicação-no-bird-id)).
 
 > 🆕 **Bird ID** (Soluti): na biblioteca desde a **0.4.0** e, a partir do
-> **`assinador-server` 0.4.0**, também no servidor HTTP (imagem Docker), com
-> autorização por QR code. Veja [Assinando com Bird ID](#assinando-com-bird-id)
+> **`assinador-server` 0.4.1** (imagem `ghcr.io/lcsavb/assinador:v0.4.1`, e
+> `:latest` dessa versão em diante), também no servidor HTTP, com
+> autorização por QR code. A imagem `ghcr.io/lcsavb/assinador:v0.4.0` **não**
+> tem Bird ID. Veja [Assinando com Bird ID](#assinando-com-bird-id)
 > e o [cadastro da aplicação](#cadastro-da-aplicação-no-bird-id). As
 > assinaturas geradas foram aprovadas no validador do ITI (Assinatura
 > Eletrônica Qualificada).
@@ -242,7 +244,8 @@ r = requests.post(f"{BASE}/v1/sign", json={
 ## Assinando com Bird ID
 
 O Bird ID (Soluti) funciona de dois jeitos: pelo **servidor HTTP** (rotas
-`/v1/birdid/...`, desde o `assinador-server` 0.4.0) ou direto pela
+`/v1/birdid/...`, desde o `assinador-server` 0.4.1, imagem `v0.4.1`; a
+`v0.4.0` não tem Bird ID) ou direto pela
 **biblioteca Rust** (`BirdIdSigner`). O cadastro da aplicação, que dá o
 `client_id`/`client_secret`, está em
 [Cadastro da aplicação no Bird ID](#cadastro-da-aplicação-no-bird-id).
@@ -307,8 +310,9 @@ Respostas do callback (para quem depura o túnel; o Bird ID é quem as recebe):
 | 200 | `{"status":"ok"}` | JWT trocado (aprovada) ou titular diferente (recusada com `holder_mismatch`) |
 | 400 | `{"error":"<motivo>"}` | corpo incoerente: falta `token` ou `short_token`, JWT malformado ou com mais de 4096 bytes, ou `short_token` do JWT diferente do enviado |
 | 401 | `{"error":"token rejected"}` | o Bird ID recusou o JWT (401, 403 ou outro 4xx); a autorização continua pendente |
-| 404 | `{"error":"unknown state"}` | `short_token` desconhecido, expirado ou já resolvido; nenhuma chamada ao Bird ID |
+| 404 | `{"error":"unknown state"}` | `short_token` desconhecido, expirado ou já resolvido (antes da troca não há chamada ao Bird ID) |
 | 502 | `{"error":"provider unavailable"}` | falha de rede, 5xx ou 429 do Bird ID, ou resposta de token ilegível; a autorização continua pendente |
+| outros | `{"error":"provider_not_configured", ...}` (400) ou texto puro (4xx) | Bird ID desligado neste servidor; ou corpo que não é JSON válido (o axum responde em texto puro: 415 sem `Content-Type: application/json`, 400 JSON malformado, 422 tipos errados) |
 
 Subindo o servidor só com Bird ID (produção):
 
@@ -316,7 +320,7 @@ Subindo o servidor só com Bird ID (produção):
 docker run --rm -p 8080:8080 \
   -e BIRDID_CLIENT_ID=<client_id> -e BIRDID_CLIENT_SECRET=<client_secret> \
   -e BIRDID_CALLBACK_URL=https://<seu-host>/v1/birdid/callback \
-  ghcr.io/lcsavb/assinador:latest
+  ghcr.io/lcsavb/assinador:v0.4.1
 ```
 
 Para homologação, acrescente `-e BIRDID_BASE_URL=https://apihom.birdid.com.br

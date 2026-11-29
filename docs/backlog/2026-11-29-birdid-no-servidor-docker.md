@@ -2,10 +2,10 @@
 
 Status: **feito** · aberto em 2026-11-29 · concluído em 2026-11-29
 
-> Implementado no `assinador-server` 0.4.0 (branch `feat/birdid-server`),
+> Implementado no `assinador-server` 0.4.1 (branch `feat/birdid-server`),
 > seguindo o plano `docs/superpowers/plans/2026-11-29-birdid-server.md`.
 > Rotas, erros e variáveis no [README](../../README.md#pelo-servidor-http) e
-> no [CHANGELOG](../../CHANGELOG.md#assinador-server-040). O texto abaixo
+> no [CHANGELOG](../../CHANGELOG.md#assinador-server-041). O texto abaixo
 > fica como registro do que foi pedido.
 
 ## Contexto

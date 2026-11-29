@@ -513,7 +513,7 @@ Regras do fluxo:
 
 ## 9. Servidor (`assinador-server`)
 
-> **Implementado depois, no `assinador-server` 0.4.0 (2026-11-29).** Na
+> **Implementado depois, no `assinador-server` 0.4.1 (2026-11-29).** Na
 > biblioteca 0.4.0 esta seção ficou fora do escopo (decisão do usuário); ela
 > foi entregue em seguida pelo plano
 > `docs/superpowers/plans/2026-11-29-birdid-server.md`. Diferenças em relação
