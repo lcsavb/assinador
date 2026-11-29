@@ -88,7 +88,7 @@ pub async fn auth_exchange(
 
 #[derive(Deserialize)]
 pub struct SignRequest {
-    /// `"vidaas"` (padrão) ou `"safeweb"`.
+    /// `"vidaas"` (padrão), `"safeweb"` ou `"birdid"`.
     #[serde(default = "default_provider")]
     pub provider: String,
     pub access_token: String,
@@ -129,7 +129,8 @@ pub async fn sign(
     let signer: Arc<dyn DocumentSigningPort> = match req.provider.as_str() {
         "vidaas" => vidaas(&state)?.clone(),
         "safeweb" => state.safeweb.clone().ok_or_else(|| ApiError::not_configured("safeweb"))?,
-        other => return Err(ApiError::bad_request(format!("provider desconhecido: '{other}' (use 'vidaas' ou 'safeweb')"))),
+        "birdid" => state.birdid.clone().ok_or_else(|| ApiError::not_configured("birdid"))?,
+        other => return Err(ApiError::bad_request(format!("provider desconhecido: '{other}' (use 'vidaas', 'safeweb' ou 'birdid')"))),
     };
 
     let signed = signer

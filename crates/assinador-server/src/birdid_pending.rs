@@ -93,6 +93,10 @@ impl BirdIdPendingStore {
     }
 
     /// Registra um `short_token` recém-emitido e o CPF do titular.
+    ///
+    /// Se o `short_token` já existir, a entrada é substituída (volta a
+    /// `Pending`, com o novo CPF e um novo prazo). Na prática não acontece:
+    /// o `short_token` é gerado pelo Bird ID a cada `start`.
     pub fn insert(&self, short_token: String, cpf: String) -> Result<(), StoreFull> {
         self.with_map(|m| {
             if m.len() >= self.capacity {
@@ -126,9 +130,13 @@ impl BirdIdPendingStore {
         })
     }
 
-    /// Grava o resultado. `false` se o token é desconhecido ou já tem
-    /// resultado final (o primeiro resultado vence).
+    /// Grava o resultado. `false` se o token é desconhecido, se já tem
+    /// resultado final (o primeiro resultado vence) ou se `status` é
+    /// `Pending` (não é um resultado; a pendência e o CPF ficam intactos).
     pub fn resolve(&self, short_token: &str, status: BirdIdPendingStatus) -> bool {
+        if status.kind() == BirdIdPendingKind::Pending {
+            return false;
+        }
         self.with_map(|m| match m.get_mut(short_token) {
             Some(Entry {
                 status: slot @ BirdIdPendingStatus::Pending,
@@ -136,8 +144,9 @@ impl BirdIdPendingStore {
                 ..
             }) => {
                 *slot = status;
-                // O CPF só serve para a troca; não o guardamos além dela.
-                cpf.clear();
+                // O CPF só serve para a troca; não o guardamos além dela
+                // (`take` deixa uma `String` vazia e libera a memória).
+                drop(std::mem::take(cpf));
                 true
             }
             _ => false,
@@ -241,6 +250,15 @@ mod tests {
         store.insert("s".into(), "cpf".into()).unwrap();
         assert!(store.resolve("s", denied("holder_mismatch")));
         assert_eq!(store.kind("s"), Some(BirdIdPendingKind::Denied));
+    }
+
+    #[test]
+    fn resolving_to_pending_is_refused_and_keeps_the_cpf() {
+        let store = BirdIdPendingStore::default();
+        store.insert("s".into(), "12345678909".into()).unwrap();
+        assert!(!store.resolve("s", BirdIdPendingStatus::Pending));
+        assert_eq!(store.pending_context("s").as_deref(), Some("12345678909"));
+        assert!(store.resolve("s", approved("tok")));
     }
 
     #[test]

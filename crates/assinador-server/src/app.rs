@@ -2,13 +2,14 @@
 
 use std::sync::Arc;
 
-use assinador::{SafeWebSigner, VidaasSigner};
+use assinador::{BirdIdSigner, SafeWebSigner, VidaasSigner};
 use axum::extract::{Request, State};
 use axum::middleware::{self, Next};
 use axum::response::Response;
 use axum::routing::{get, post};
 use axum::Router;
 
+use crate::birdid_pending::BirdIdPendingStore;
 use crate::error::ApiError;
 use crate::pending::PendingStore;
 
@@ -18,8 +19,12 @@ pub struct AppState {
     pub vidaas: Option<Arc<VidaasSigner>>,
     pub safeweb: Option<Arc<SafeWebSigner>>,
     pub safeweb_pending: PendingStore,
+    /// Ligado com [`AppState::with_birdid`].
+    pub birdid: Option<Arc<BirdIdSigner>>,
+    /// Autorizações Bird ID em andamento (`short_token` → CPF e resultado).
+    pub birdid_pending: BirdIdPendingStore,
     /// Quando definido, exigido como `Authorization: Bearer <token>` em todas
-    /// as rotas, exceto `/health` e o callback da SafeWeb.
+    /// as rotas, exceto `/health` e o callback da SafeWeb (e o do Bird ID).
     pub api_token: Option<String>,
 }
 
@@ -29,8 +34,17 @@ impl AppState {
             vidaas: vidaas.map(Arc::new),
             safeweb: safeweb.map(Arc::new),
             safeweb_pending: PendingStore::default(),
+            birdid: None,
+            birdid_pending: BirdIdPendingStore::default(),
             api_token: None,
         }
+    }
+
+    /// Liga o Bird ID. Construtor encadeável, para `new` não mudar de assinatura:
+    /// `AppState::new(vidaas, safeweb).with_birdid(signer)`.
+    pub fn with_birdid(mut self, signer: BirdIdSigner) -> Self {
+        self.birdid = Some(Arc::new(signer));
+        self
     }
 }
 
@@ -62,6 +76,10 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/safeweb/auth/start", post(crate::safeweb_handlers::start))
         .route("/v1/safeweb/auth/poll", get(crate::safeweb_handlers::poll))
         .route("/v1/safeweb/auth/exchange", post(crate::safeweb_handlers::exchange))
+        // Bird ID
+        .route("/v1/birdid/auth/start", post(crate::birdid_handlers::start))
+        .route("/v1/birdid/auth/poll", get(crate::birdid_handlers::poll))
+        .route("/v1/birdid/auth/exchange", post(crate::birdid_handlers::exchange))
         // Ambos (escolha via `provider`)
         .route("/v1/sign", post(crate::handlers::sign))
         .route_layer(middleware::from_fn_with_state(state.clone(), require_token));
@@ -70,6 +88,8 @@ pub fn router(state: AppState) -> Router {
         .route("/health", get(|| async { "ok" }))
         // Chamado pela própria SafeWeb, que não envia nosso token.
         .route("/v1/safeweb/callback", post(crate::safeweb_handlers::callback))
+        // Chamado pelo Bird ID; a troca do JWT dentro dele é a validação.
+        .route("/v1/birdid/callback", post(crate::birdid_handlers::callback))
         .merge(protected)
         .with_state(state)
 }

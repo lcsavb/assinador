@@ -1409,3 +1409,42 @@ Two details worth noticing:
   `Some(Entry { status: slot @ BirdIdPendingStatus::Pending, cpf, .. })` matches
   only pending entries, while giving `&mut` access to both the status slot and
   the CPF (cleared once the result is in).
+
+## Bird ID server — Task 2 — Routes, callback with in-callback exchange
+
+### Optional state plus a chaining constructor
+`AppState::new(vidaas, safeweb)` could not change signature (existing tests call
+it), so Bird ID is switched on with a method that takes `self` by value and
+returns it:
+```rust
+pub fn with_birdid(mut self, signer: BirdIdSigner) -> Self {
+    self.birdid = Some(Arc::new(signer));
+    self
+}
+// AppState::new(None, None).with_birdid(signer)
+```
+Each handler then turns `Option<Arc<BirdIdSigner>>` into a 400 with
+`.ok_or_else(|| ApiError::not_configured("birdid"))?`.
+
+### An async handler that calls out and maps the error with `match`
+The callback awaits `signer.exchange(&token, &cpf)` and picks the HTTP status
+from the error variant. A *match guard* reads a field of the matched value:
+```rust
+Err(SigningError::Rejected(rejection)) if rejection.status >= 500 => /* 502 */,
+Err(err) => /* 401 */,
+```
+
+### Never hold a `Mutex` across `.await`
+`pending_context` returns a **copy** of the CPF and releases the lock inside
+`with_map`; only then does the handler `.await` the network call. Holding a
+`std::sync::MutexGuard` across an `.await` would block every other request
+touching the store (and makes the future `!Send`, which axum rejects).
+
+### Public vs protected routes
+Routes added before `.route_layer(require_token)` get the API-token check;
+the callback is added to the outer `Router` so the Bird can call it without
+our token.
+
+### `std::mem::take` to free a secret
+`drop(std::mem::take(cpf))` swaps an empty `String` into the slot and drops
+the old one, freeing its buffer; `cpf.clear()` would keep the allocation.
