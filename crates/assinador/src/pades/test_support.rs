@@ -40,3 +40,110 @@ pub(crate) fn sign_bare_hash_without_digest_info(hash: &[u8; 32]) -> Vec<u8> {
         .sign(Pkcs1v15Sign::new_unprefixed(), hash)
         .expect("assinatura sem DigestInfo")
 }
+
+/// Monta um documento de duas páginas, cada uma com um texto curto.
+fn two_page_document() -> lopdf::Document {
+    use lopdf::content::{Content, Operation};
+    use lopdf::{dictionary, Document, Object, Stream};
+
+    let mut doc = Document::with_version("1.7");
+    let pages_id = doc.new_object_id();
+    let font_id = doc.add_object(dictionary! {
+        "Type" => "Font",
+        "Subtype" => "Type1",
+        "BaseFont" => "Helvetica",
+    });
+    let resources_id = doc.add_object(dictionary! {
+        "Font" => dictionary! { "F1" => font_id },
+    });
+    let mut kids = Vec::new();
+    for text in ["Pagina 1", "Pagina 2"] {
+        let content = Content {
+            operations: vec![
+                Operation::new("BT", vec![]),
+                Operation::new("Tf", vec!["F1".into(), 24.into()]),
+                Operation::new("Td", vec![100.into(), 600.into()]),
+                Operation::new("Tj", vec![Object::string_literal(text)]),
+                Operation::new("ET", vec![]),
+            ],
+        };
+        let content_id = doc.add_object(Stream::new(
+            dictionary! {},
+            content.encode().expect("conteúdo da página"),
+        ));
+        let page_id = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "Contents" => content_id,
+        });
+        kids.push(page_id.into());
+    }
+    doc.objects.insert(
+        pages_id,
+        Object::Dictionary(dictionary! {
+            "Type" => "Pages",
+            "Kids" => kids,
+            "Count" => 2,
+            "Resources" => resources_id,
+            "MediaBox" => vec![0.into(), 0.into(), 595.into(), 842.into()],
+        }),
+    );
+    let catalog_id = doc.add_object(dictionary! {
+        "Type" => "Catalog",
+        "Pages" => pages_id,
+    });
+    doc.trailer.set("Root", catalog_id);
+    doc
+}
+
+/// PDF de 2 páginas com tabela xref clássica.
+pub(crate) fn sample_pdf() -> Vec<u8> {
+    let mut out = Vec::new();
+    two_page_document()
+        .save_to(&mut out)
+        .expect("salvar PDF de teste");
+    out
+}
+
+/// O mesmo documento salvo com xref stream (e object streams).
+pub(crate) fn sample_pdf_xref_stream() -> Vec<u8> {
+    let mut out = Vec::new();
+    two_page_document()
+        .save_modern(&mut out)
+        .expect("salvar PDF de teste (xref stream)");
+    out
+}
+
+/// PDF com `/AcroForm` indireto (um campo de texto) e `/Annots` indireto na
+/// página 1, contendo o widget desse campo.
+pub(crate) fn sample_pdf_with_acroform() -> Vec<u8> {
+    use lopdf::{dictionary, Object};
+
+    let mut doc = two_page_document();
+    let page1 = *doc.get_pages().get(&1).expect("página 1");
+    let field_id = doc.add_object(dictionary! {
+        "Type" => "Annot",
+        "Subtype" => "Widget",
+        "FT" => "Tx",
+        "T" => Object::string_literal("Nome"),
+        "Rect" => vec![100.into(), 100.into(), 300.into(), 120.into()],
+        "P" => page1,
+    });
+    let annots_id = doc.add_object(Object::Array(vec![field_id.into()]));
+    let fields_id = doc.add_object(Object::Array(vec![field_id.into()]));
+    let acroform_id = doc.add_object(dictionary! { "Fields" => fields_id });
+    doc.get_dictionary_mut(page1)
+        .expect("página 1")
+        .set("Annots", annots_id);
+    let catalog_id = doc
+        .trailer
+        .get(b"Root")
+        .and_then(Object::as_reference)
+        .expect("Root");
+    doc.get_dictionary_mut(catalog_id)
+        .expect("catálogo")
+        .set("AcroForm", acroform_id);
+    let mut out = Vec::new();
+    doc.save_to(&mut out).expect("salvar PDF com AcroForm");
+    out
+}

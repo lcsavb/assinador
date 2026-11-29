@@ -834,3 +834,62 @@ build the inner set and wrap it: `SetOfVec::try_from(vec![..]).map(CertificateSe
 `der()` ever emits attributes out of order. `signed_attributes_der_is_in_strict_der_order`
 walks the raw TLVs with `SliceReader::tlv_bytes()` and compares neighbours as
 byte slices (`pair[0] < pair[1]` — slices compare lexicographically).
+
+## Bird ID — Task 5 — Preparing the PDF (incremental update, `ByteRange`, `/Contents`)
+
+### PDF structure and incremental updates
+A PDF is a list of numbered objects (`12 0 obj … endobj`), a cross-reference
+table (`xref`: object number → byte offset) and a `trailer` pointing at the
+catalog (`/Root`). An **incremental update** appends new versions of changed
+objects plus a new xref section whose trailer has `/Prev` (the previous xref).
+Nothing before the old end of file changes, which is what keeps earlier
+signatures valid. `lopdf::IncrementalDocument::create_from(pdf.to_vec(), doc)`
+keeps the original bytes and a `new_document` for the appended objects;
+`opt_clone_object_to_new_document(id)` copies an old object into the update so
+we can modify it (the page gets a widget in `/Annots`, the catalog an
+`/AcroForm`). The test `original_bytes_are_an_untouched_prefix` checks
+`p.bytes[..pdf.len()] == pdf` for both a classic xref and an xref stream.
+
+### Placeholders, then patching bytes in place
+The digest must cover the final file, but the final file contains the
+signature. The way out: write `/ByteRange[0 1000000000 1000000000 1000000000]`
+(fixed-width numbers) and `/Contents<000…0>` (16,384 zero bytes as hex), then,
+**only in the appended part**, find both markers and overwrite the numbers with
+the real offsets padded with spaces — the file length never changes. Later
+`embed` writes the CMS as lowercase hex over the zeros.
+
+### Slices, `windows()` and offset arithmetic
+`hay[from..].windows(needle.len()).position(|w| w == needle)` slides a window
+over a `&[u8]`; the position is relative to `from`, so we add it back to get an
+absolute `usize` offset. `find_once` also rejects a second occurrence, so a
+weird PDF can never make us patch the wrong place. Indexing past the end of a
+slice panics, which is why `bytes.get(..pdf.len()) != Some(pdf)` (returns
+`Option`) is used for the prefix check instead of `&bytes[..pdf.len()]`.
+
+### Lifetimes in parsing: borrow or own?
+A search function can return a borrowed view: `fn find<'a>(hay: &'a [u8], ..)
+-> Option<&'a [u8]>` — the result lives as long as the buffer. In the tests,
+`fn resolve<'a>(doc: &'a Document, obj: &'a Object) -> &'a Object` does exactly
+that. `PreparedPdf`, however, **owns** `bytes: Vec<u8>`: the output is a new,
+longer buffer that we still mutate, so borrowing the caller's `&[u8]` would be
+both wrong (it's a different buffer) and would tie `PreparedPdf` to the
+caller's lifetime.
+
+### `embed(self, ..)`: consuming methods
+`fn embed(mut self, cms_der: &[u8]) -> Result<Vec<u8>, _>` takes `self` by
+value: the `PreparedPdf` is moved in, its `Vec` is patched and returned without
+a copy, and the compiler forbids using the prepared PDF afterwards (no
+"embed twice" bug). `mut self` just lets the body mutate what it now owns.
+
+### Clone, modify, put back (working around the borrow checker)
+To append to `/Fields` we need `&mut` to the AcroForm dictionary *and* `&mut
+IncrementalDocument` (to clone an indirect `/Fields` array). Both live in the
+same document, so we clone the dictionary out (`get_dictionary(id).cloned()`),
+modify it with `append_to_array(&mut inc, &mut dict, b"Fields", ..)`, and
+`set_object(id, dict)` back. Small dictionaries make the clone cheap.
+
+### Encrypted PDFs: `is_encrypted()` is not enough
+lopdf silently decrypts a PDF whose user password is empty and drops
+`/Encrypt` from the trailer, so `is_encrypted()` is `false`. We also check
+`was_encrypted()`; removing that check makes `rejects_garbage_and_encrypted_input`
+fail (the file would be "signed" with re-encrypted objects).
