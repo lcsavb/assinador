@@ -31,12 +31,14 @@ use super::{PadesError, SignerCertificate};
 /// `id-contentType` (PKCS #9).
 const CONTENT_TYPE: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.9.3");
 /// `id-messageDigest` (PKCS #9).
-const MESSAGE_DIGEST: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.9.4");
+pub(super) const MESSAGE_DIGEST: ObjectIdentifier =
+    ObjectIdentifier::new_unwrap("1.2.840.113549.1.9.4");
 /// `id-aa-signingCertificateV2` (RFC 5035).
 const SIGNING_CERTIFICATE_V2: ObjectIdentifier =
     ObjectIdentifier::new_unwrap("1.2.840.113549.1.9.16.2.47");
 /// `id-aa-ets-sigPolicyId` (RFC 5126).
-const SIG_POLICY_ID: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.9.16.2.15");
+pub(super) const SIG_POLICY_ID: ObjectIdentifier =
+    ObjectIdentifier::new_unwrap("1.2.840.113549.1.9.16.2.15");
 /// `id-spq-ets-uri`: qualificador com a URI da política.
 const SPURI: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.9.16.5.1");
 /// `id-data` (PKCS #7): o conteúdo assinado é dado opaco (o PDF).
@@ -44,7 +46,8 @@ const ID_DATA: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1
 /// `id-sha256` (NIST).
 const SHA256: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.16.840.1.101.3.4.2.1");
 /// `id-signedData` (PKCS #7): o `contentType` do `ContentInfo` externo.
-const ID_SIGNED_DATA: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.7.2");
+pub(super) const ID_SIGNED_DATA: ObjectIdentifier =
+    ObjectIdentifier::new_unwrap("1.2.840.113549.1.7.2");
 /// `sha256WithRSAEncryption` (PKCS #1): RSA PKCS#1 v1.5 sobre SHA-256.
 const SHA256_WITH_RSA: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.1.11");
 
@@ -174,6 +177,12 @@ pub(crate) fn assemble(
     // O `Certificate` é recodificado ao montar o CMS; ele precisa ser
     // idêntico aos bytes da AC, senão o `certHash` do signingCertificateV2
     // deixaria de bater.
+    //
+    // Sem teste de unidade: o decodificador do crate `der` é estrito (recusa
+    // comprimento não mínimo, BER, booleano diferente de 0xFF...), então não
+    // conseguimos montar um certificado que ele aceite e que recodifique
+    // diferente. É uma defesa em profundidade contra uma versão futura mais
+    // tolerante do `x509-cert`.
     if parsed.to_der().map_err(encoding)? != cert.der() {
         return Err(PadesError::InvalidCertificate(
             "o DER do certificado não é canônico".to_owned(),
@@ -280,6 +289,15 @@ fn signature_policy_id(policy: &SignaturePolicy) -> Result<SignaturePolicyId, Pa
     })
 }
 
+/// Para o verificador: OID (pontuado) e hash de um valor `sigPolicyId`.
+pub(super) fn decode_policy_id(value: &Any) -> Result<(String, Vec<u8>), PadesError> {
+    let id: SignaturePolicyId = value.decode_as().map_err(encoding)?;
+    Ok((
+        id.sig_policy_id.to_string(),
+        id.sig_policy_hash.hash_value.as_bytes().to_vec(),
+    ))
+}
+
 fn octets(bytes: Vec<u8>) -> Result<OctetString, PadesError> {
     OctetString::new(bytes).map_err(encoding)
 }
@@ -292,8 +310,16 @@ fn encoding(e: der::Error) -> PadesError {
 mod tests {
     use super::*;
     use crate::pades::policy::PA_PADES_AD_RB_V1_3;
+    use crate::pades::test_support::{
+        sign_bare_hash_without_digest_info, sign_hash_with_test_key, test_certificate,
+    };
+    use ::cms::cert::CertificateChoices;
+    use ::cms::content_info::{CmsVersion, ContentInfo};
+    use ::cms::signed_data::{SignedData, SignerIdentifier};
+    use der::asn1::Null;
     use der::asn1::SetOfVec;
     use der::{Decode, Encode};
+    use der::{Reader, SliceReader};
     use x509_cert::attr::Attribute;
     use x509_cert::ext::pkix::name::GeneralName;
 
@@ -409,15 +435,6 @@ mod tests {
     }
 
     // --- Tarefa 4: conferência da assinatura e montagem do SignedData ---
-
-    use crate::pades::test_support::{
-        sign_bare_hash_without_digest_info, sign_hash_with_test_key, test_certificate,
-    };
-    use ::cms::cert::CertificateChoices;
-    use ::cms::content_info::{CmsVersion, ContentInfo};
-    use ::cms::signed_data::{SignedData, SignerIdentifier};
-    use der::asn1::Null;
-    use der::{Reader, SliceReader};
 
     fn attrs_for(digest: &[u8; 32]) -> SignedAttributes {
         SignedAttributes::build(digest, &test_certificate(), &PA_PADES_AD_RB_V1_3).unwrap()

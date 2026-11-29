@@ -41,6 +41,12 @@ pub enum DocumentSigningError {
     /// para expor status e corpo, que fica fora do `Display`.
     #[error("{0}")]
     Rejected(Rejection),
+    /// PDF de entrada ilegível, criptografado ou não suportado.
+    #[error("{0}")]
+    InvalidDocument(String),
+    /// Bird ID: uso do certificado recusado por falta de créditos (ou sessão expirada).
+    #[error("O Bird ID recusou o uso do certificado: créditos de assinatura vencidos ou insuficientes (ou sessão expirada)")]
+    InsufficientCredits(Rejection),
 }
 
 #[async_trait]
@@ -71,6 +77,24 @@ mod tests {
             (
                 DocumentSigningError::Rejected(rejection()),
                 "Provedor de assinatura recusou pades-signature/start (HTTP 401)",
+            ),
+        ];
+        for (err, shown) in cases {
+            assert_eq!(err.to_string(), shown);
+            assert!(!format!("{err:?}").contains("12345678900"), "{err:?}");
+        }
+    }
+
+    #[test]
+    fn display_of_new_variants_is_portuguese() {
+        let cases = [
+            (
+                DocumentSigningError::InvalidDocument("PDF criptografado não pode ser assinado".into()),
+                "PDF criptografado não pode ser assinado",
+            ),
+            (
+                DocumentSigningError::InsufficientCredits(Rejection::new("signature", 401, "CPF 12345678900")),
+                "O Bird ID recusou o uso do certificado: créditos de assinatura vencidos ou insuficientes (ou sessão expirada)",
             ),
         ];
         for (err, shown) in cases {

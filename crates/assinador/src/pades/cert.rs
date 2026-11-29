@@ -85,7 +85,6 @@ impl SignerCertificate {
     }
 
     /// Estrutura decodificada, para montar o CMS.
-    #[cfg_attr(not(test), allow(dead_code))] // usado a partir da Tarefa 3/6
     pub(crate) fn parsed(&self) -> &Certificate {
         &self.parsed
     }

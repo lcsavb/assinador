@@ -16,6 +16,10 @@ pub use client::{TokenGrant, VidaasClient};
 pub use dispatcher::SigningDispatcher;
 pub use config::{VidaasConfig, VIDAAS_DEFAULT_BASE_URL};
 pub use error::{Rejection, SigningError};
+pub use pades::{
+    verify_integrity, HashRequest, PadesError, PadesProfile, RawHashSigner, SignaturePolicy,
+    SignatureReport, SignerCertificate,
+};
 pub use pkce::generate_code_verifier;
 pub use safeweb::config::SAFEWEB_DEFAULT_BASE_URL;
 pub use safeweb::{CaAuthorization, CaCallback, CaOutcome, SafeWebConfig, SafeWebSigner};

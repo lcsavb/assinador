@@ -134,6 +134,9 @@ pub(crate) fn prepare(
 
 impl PreparedPdf {
     /// `[0, início de "<", fim de ">" + 1, resto]` de `/Contents`.
+    ///
+    /// Só os testes leem: `verify_integrity` relê o `/ByteRange` do arquivo.
+    #[cfg(test)]
     pub(crate) fn byte_range(&self) -> [usize; 4] {
         self.byte_range
     }

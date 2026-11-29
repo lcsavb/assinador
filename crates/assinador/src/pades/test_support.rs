@@ -4,6 +4,9 @@
 //! `tests/fixtures/` (sem valor algum). Assinar com chave privada só existe
 //! aqui, em código de teste: a biblioteca apenas **confere** assinaturas.
 
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use async_trait::async_trait;
 use rsa::pkcs1v15::{Pkcs1v15Sign, SigningKey};
 use rsa::pkcs8::DecodePrivateKey;
 use rsa::signature::hazmat::PrehashSigner;
@@ -11,7 +14,8 @@ use rsa::signature::SignatureEncoding;
 use rsa::RsaPrivateKey;
 use sha2::Sha256;
 
-use super::SignerCertificate;
+use super::{HashRequest, RawHashSigner, SignerCertificate};
+use crate::port::DocumentSigningError;
 
 const SIGNER_PEM: &str = include_str!("../../tests/fixtures/test-signer.cert.pem");
 const SIGNER_KEY_PK8: &[u8] = include_bytes!("../../tests/fixtures/test-signer.key.pk8");
@@ -39,6 +43,42 @@ pub(crate) fn sign_bare_hash_without_digest_info(hash: &[u8; 32]) -> Vec<u8> {
     private_key()
         .sign(Pkcs1v15Sign::new_unprefixed(), hash)
         .expect("assinatura sem DigestInfo")
+}
+
+/// Instante fixo dos testes: 2026-11-29T12:00:00Z.
+///
+/// Uma função, não um `const`: somar `Duration` a `SystemTime` não é `const fn`.
+pub(crate) fn fixed_time() -> SystemTime {
+    UNIX_EPOCH + Duration::from_secs(1_795_953_600)
+}
+
+/// PSC de teste: assina cada hash com a chave local.
+pub(crate) struct TestKeySigner;
+
+#[async_trait]
+impl RawHashSigner for TestKeySigner {
+    async fn sign_sha256(
+        &self,
+        requests: &[HashRequest],
+    ) -> Result<Vec<Vec<u8>>, DocumentSigningError> {
+        Ok(requests
+            .iter()
+            .map(|r| sign_hash_with_test_key(&r.hash))
+            .collect())
+    }
+}
+
+/// PSC defeituoso: devolve 256 bytes de zeros para cada hash.
+pub(crate) struct WrongSigner;
+
+#[async_trait]
+impl RawHashSigner for WrongSigner {
+    async fn sign_sha256(
+        &self,
+        requests: &[HashRequest],
+    ) -> Result<Vec<Vec<u8>>, DocumentSigningError> {
+        Ok(requests.iter().map(|_| vec![0; 256]).collect())
+    }
 }
 
 /// Monta um documento de duas páginas, cada uma com um texto curto.

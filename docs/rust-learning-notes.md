@@ -893,3 +893,64 @@ lopdf silently decrypts a PDF whose user password is empty and drops
 `/Encrypt` from the trailer, so `is_encrypted()` is `false`. We also check
 `was_encrypted()`; removing that check makes `rejects_garbage_and_encrypted_input`
 fail (the file would be "signed" with re-encrypted objects).
+
+## Bird ID — Task 6 — `sign_documents`, `RawHashSigner` and `verify_integrity`
+
+### A trait as the contract with whoever holds the key
+`RawHashSigner` is all the `pades` module needs from a PSC: "give me RSA
+signatures for these SHA-256 hashes, in order". Bird ID implements it in
+production, `TestKeySigner` in tests, and any other hash-only provider can
+plug in later. `sign_documents` takes `signer: &dyn RawHashSigner` — a *trait
+object*: one compiled function that calls the method through a vtable,
+instead of a generic `<S: RawHashSigner>` that is compiled again per type.
+`Send + Sync` in `pub trait RawHashSigner: Send + Sync` lets the server share
+one signer between tokio tasks.
+
+### `async_trait`
+Plain `async fn` in traits can't be used through `dyn` yet, so
+`#[async_trait]` rewrites `async fn sign_sha256(..)` into a method that
+returns `Pin<Box<dyn Future + Send>>`. The attribute must be on **both** the
+trait and every `impl` (see `TestKeySigner`, `WrongSigner`, and the test
+doubles `CountingSigner`/`ShortSigner` in `pades/mod.rs`).
+
+### `impl From<PadesError> for DocumentSigningError` and `?`
+`?` does more than return early: on `Err(e)` it returns `Err(From::from(e))`.
+With
+
+```rust
+impl From<PadesError> for DocumentSigningError {
+    fn from(err: PadesError) -> Self {
+        match err {
+            PadesError::InvalidPdf(_) | PadesError::EncryptedPdf => {
+                DocumentSigningError::InvalidDocument(err.to_string())
+            }
+            other => DocumentSigningError::InvalidSignedDocument(other.to_string()),
+        }
+    }
+}
+```
+
+`pdf::prepare(..)?` inside a function returning `DocumentSigningError` just
+works, and the input/result split of spec §10 lives in one place. The `|`
+pattern matches either variant; `other` binds everything else.
+
+### `zip` and collecting into `Result`
+`pending.into_iter().zip(signatures)` walks two vectors in lockstep (it stops
+at the shorter one, which is why the length is checked first). The closure
+returns `Result<SignedDocument, _>`, and `.collect::<Result<Vec<_>, _>>()`
+stops at the first `Err` — that is how one bad signature fails the whole
+batch with no explicit loop.
+
+### Injecting the clock
+`sign_documents` receives `signing_time: SystemTime` instead of calling
+`SystemTime::now()`. Tests pass `fixed_time()`, so
+`output_is_deterministic_for_a_fixed_time` can compare two signed PDFs byte
+for byte (PKCS#1 v1.5 has no randomness). It is a `fn`, not a `const`:
+`UNIX_EPOCH + Duration` is not a `const fn`.
+
+### Borrowing through a recursive walk
+`verify_integrity` finds the last signature field with
+`fn collect_signature<'a>(doc: &'a Document, .., found: &mut Option<&'a Dictionary>)`:
+the dictionary it stores borrows from `doc`, and the `'a` tells the compiler
+that `found` can't outlive the document. A depth limit guards against `/Kids`
+cycles in hostile PDFs.
