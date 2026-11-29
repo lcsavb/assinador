@@ -64,6 +64,9 @@ pub(crate) mod tests {
     use std::io::Write;
     use std::sync::{Arc, Mutex};
 
+    use tracing_subscriber::filter::Targets;
+    use tracing_subscriber::layer::SubscriberExt;
+
     use super::*;
 
     /// Grava os logs emitidos (nesta thread) enquanto `f` roda.
@@ -81,11 +84,14 @@ pub(crate) mod tests {
         }
         let buf = Buf::default();
         let writer = buf.clone();
+        // Só os logs deste crate: os de hyper/reqwest dependem do filtro de
+        // quem consome.
         let subscriber = tracing_subscriber::fmt()
             .with_max_level(tracing::Level::TRACE)
             .with_ansi(false)
             .with_writer(move || writer.clone())
-            .finish();
+            .finish()
+            .with(Targets::new().with_target("assinador", tracing::Level::TRACE));
         let _guard = tracing::subscriber::set_default(subscriber);
         let out = f.await;
         let logs = String::from_utf8(buf.0.lock().unwrap().clone()).unwrap();

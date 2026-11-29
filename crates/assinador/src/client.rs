@@ -318,7 +318,8 @@ impl VidaasClient {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wiremock::matchers::{method, path};
+    use crate::error::tests::capture_logs;
+    use wiremock::matchers::{body_string, header, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     fn config_for(server: &MockServer) -> VidaasConfig {
@@ -486,5 +487,125 @@ mod tests {
         let resp = client.sign_documents("at", vec![doc]).await.unwrap();
         assert_eq!(resp.signatures.len(), 1);
         assert_eq!(resp.signatures[0].id, "d1");
+    }
+
+    async fn mount_client_token(server: &MockServer) {
+        Mock::given(method("POST"))
+            .and(path("/v0/oauth/client_token"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "access_token": "ct", "token_type": "Bearer", "expires_in": 3600
+            })))
+            .with_priority(1)
+            .mount(server)
+            .await;
+    }
+
+    // Formato exato: a VIDaaS não tem contrato versionado, então qualquer
+    // mudança no que enviamos tem de quebrar um teste.
+    #[tokio::test]
+    async fn authorize_request_has_exact_query() {
+        let server = MockServer::start().await;
+        mount_client_token(&server).await;
+        Mock::given(method("GET"))
+            .and(path("/v0/oauth/authorize"))
+            .and(header("authorization", "Bearer ct"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("code=abc"))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let client = VidaasClient::new(config_for(&server));
+        client.create_push_authorization("12345678900", "verifier", 3600).await.unwrap();
+
+        let requests = server.received_requests().await.unwrap();
+        let authorize = requests.iter().find(|r| r.url.path() == "/v0/oauth/authorize").unwrap();
+        assert_eq!(
+            authorize.url.query(),
+            Some(
+                "client_id=cid&code_challenge=iMnq5o6zALKXGivsnlom_0F5_WYda32GHkxlV7mq7hQ\
+                 &code_challenge_method=S256&response_type=code&redirect_uri=push://\
+                 &scope=signature_session&lifetime=3600&login_hint=12345678900"
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn token_request_has_exact_form() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v0/oauth/token"))
+            .and(header("content-type", "application/x-www-form-urlencoded"))
+            .and(body_string(
+                "grant_type=authorization_code&code=tok&code_verifier=verifier&client_id=cid&client_secret=secret",
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "access_token": "at", "token_type": "Bearer", "expires_in": 60
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let client = VidaasClient::new(config_for(&server));
+        client.exchange_grant("tok", "verifier").await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn rejections_keep_body_out_of_messages_and_logs() {
+        const BODY: &str = r#"{"error":"titular 98765432100 recusado"}"#;
+        let server = MockServer::start().await;
+        mount_client_token(&server).await;
+        Mock::given(wiremock::matchers::any())
+            .respond_with(ResponseTemplate::new(400).set_body_string(BODY))
+            .mount(&server)
+            .await;
+        let client = VidaasClient::new(config_for(&server));
+        let doc = DocumentForSignature {
+            id: "d1".into(), alias: "a".into(), hash: "h".into(),
+            hash_algorithm: "x".into(), signature_format: "y".into(),
+            base64_content: "JVBERi0=".into(), pdf_signature_page: None,
+        };
+
+        let (errors, logs) = capture_logs(async {
+            vec![
+                client.discover_user("12345678900").await.unwrap_err(),
+                client.create_push_authorization("12345678900", "v", 60).await.unwrap_err(),
+                client.poll_authentication("c").await.unwrap_err(),
+                client.exchange_grant("c", "v").await.unwrap_err(),
+                client.sign_documents("at", vec![doc]).await.unwrap_err(),
+            ]
+        })
+        .await;
+
+        let steps: Vec<_> = errors
+            .iter()
+            .map(|e| match e {
+                SigningError::Rejected(r) => {
+                    assert_eq!((r.status, r.body.as_str()), (400, BODY));
+                    r.step
+                }
+                other => panic!("esperava Rejected, veio {other:?}"),
+            })
+            .collect();
+        assert_eq!(steps, ["user-discovery", "authorize", "authentications", "token", "signatures"]);
+        assert_eq!(errors[3].to_string(), "Provedor de assinatura recusou token (HTTP 400)");
+        assert!(logs.contains("body_len"), "{logs}");
+        for text in errors.iter().flat_map(|e| [e.to_string(), format!("{e:?}")]).chain([logs]) {
+            assert!(!text.contains("98765432100"), "{text}");
+        }
+    }
+
+    #[tokio::test]
+    async fn malformed_push_response_does_not_echo_body() {
+        let server = MockServer::start().await;
+        mount_client_token(&server).await;
+        Mock::given(method("GET"))
+            .and(path("/v0/oauth/authorize"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("titular 98765432100"))
+            .mount(&server)
+            .await;
+        let client = VidaasClient::new(config_for(&server));
+        let err = client.create_push_authorization("1", "v", 60).await.unwrap_err();
+        assert!(matches!(err, SigningError::BadRequest(_)), "{err:?}");
+        assert!(!err.to_string().contains("98765432100"));
     }
 }
