@@ -513,16 +513,16 @@ Regras do fluxo:
 
 ## 9. Servidor (`assinador-server`)
 
-> **Fora do escopo entregue (decisão do usuário, 2026-11-29).** Esta seção
-> inteira (rotas, `PendingStore`, variáveis `BIRDID_*` no servidor, caminho do
-> callback) **não foi implementada**: o `assinador-server` não mudou na 0.4.0.
-> O Bird ID é entregue só na biblioteca. Receber o callback, guardar o CPF de
-> quem iniciou junto do `short_token`, chamar `BirdIdSigner::exchange` e
-> guardar o access token são responsabilidades do integrador (o RX; ver
-> seção 13). O texto abaixo fica como referência para uma versão futura do
-> servidor. Se voltar, o store do Bird ID seria próprio (`birdid_pending.rs`),
-> sem tornar genérico o `PendingStore` da SafeWeb (regra de não mudar
-> VIDaaS/SafeWeb).
+> **Implementado depois, no `assinador-server` 0.4.0 (2026-11-29).** Na
+> biblioteca 0.4.0 esta seção ficou fora do escopo (decisão do usuário); ela
+> foi entregue em seguida pelo plano
+> `docs/superpowers/plans/2026-11-29-birdid-server.md`. Diferenças em relação
+> ao texto abaixo: o armazenamento é **próprio** (`birdid_pending.rs`, tipos
+> `BirdIdPendingStore`/`BirdIdPendingStatus`), sem tornar genérico o
+> `PendingStore` da SafeWeb (a 9.2 não foi seguida); e no callback, além de
+> rede e 5xx, um **429** do Bird ID ou uma resposta de token ilegível também
+> viram **502** com a pendência mantida (401 fica para 401/403/outros 4xx).
+> A referência do comportamento é o README.
 
 ### 9.1 Rotas
 

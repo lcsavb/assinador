@@ -11,16 +11,18 @@ Assinatura digital de PDFs via **VIDaaS**, **SafeWeb** ou **Bird ID**
 Como a assinatura exige aprovação do usuário no app do celular (VIDaaS ou
 SafeID), o fluxo tem 4 passos: **iniciar → aprovar no celular → obter token →
 assinar**. O servidor sobe com os provedores cujas variáveis de ambiente
-estiverem definidas (um ou os dois). O passo a passo abaixo é o da VIDaaS; o
-da SafeWeb está em [Assinando com SafeWeb](#assinando-com-safeweb) e o cadastro
-em [Cadastro da aplicação na SafeWeb](#cadastro-da-aplicação-na-safeweb).
+estiverem definidas (um, dois ou os três). O passo a passo abaixo é o da VIDaaS; o
+da SafeWeb está em [Assinando com SafeWeb](#assinando-com-safeweb) (cadastro
+em [Cadastro da aplicação na SafeWeb](#cadastro-da-aplicação-na-safeweb)) e o
+do Bird ID em [Assinando com Bird ID](#assinando-com-bird-id) (cadastro em
+[Cadastro da aplicação no Bird ID](#cadastro-da-aplicação-no-bird-id)).
 
-> 🆕 **0.4.0** traz o **Bird ID** (Soluti), por enquanto **só na biblioteca**:
-> o servidor HTTP (imagem Docker) continua com VIDaaS e SafeWeb. Veja
-> [Assinando com Bird ID](#assinando-com-bird-id-biblioteca). As assinaturas
-> geradas foram aprovadas no validador do ITI (Assinatura Eletrônica
-> Qualificada). Bird ID no servidor está no backlog:
-> [`docs/backlog/2026-11-29-birdid-no-servidor-docker.md`](docs/backlog/2026-11-29-birdid-no-servidor-docker.md).
+> 🆕 **Bird ID** (Soluti): na biblioteca desde a **0.4.0** e, a partir do
+> **`assinador-server` 0.4.0**, também no servidor HTTP (imagem Docker), com
+> autorização por QR code. Veja [Assinando com Bird ID](#assinando-com-bird-id)
+> e o [cadastro da aplicação](#cadastro-da-aplicação-no-bird-id). As
+> assinaturas geradas foram aprovadas no validador do ITI (Assinatura
+> Eletrônica Qualificada).
 >
 > **0.3.0** muda o contrato da API (biblioteca e HTTP). Veja o
 > [CHANGELOG](CHANGELOG.md) antes de atualizar.
@@ -147,11 +149,11 @@ Pontos importantes:
 > não o `code` do passo 1 (esse só serve para consultar a aprovação).
 
 Um provedor com configuração **parcial** (ex.: `SAFEWEB_CLIENT_ID` sem
-`SAFEWEB_CALLBACK_URL`) impede o servidor de subir, em vez de desligá-lo em
+`SAFEWEB_CALLBACK_URL`, ou só uma de `BIRDID_BASE_URL`/`BIRDID_PORTAL_URL`) impede o servidor de subir, em vez de desligá-lo em
 silêncio. Com `ASSINADOR_API_TOKEN` definido, envie
 `Authorization: Bearer <token>` em todas as chamadas.
 
-`/v1/sign` aceita `provider` (`"vidaas"`, padrão, ou `"safeweb"`). Um provedor
+`/v1/sign` aceita `provider` (`"vidaas"`, padrão, `"safeweb"` ou `"birdid"`). Um provedor
 sem variáveis configuradas responde 400 `provider_not_configured`.
 
 Erros voltam como `{ "error": "<código>", "detail": "<mensagem em português>" }`.
@@ -166,9 +168,14 @@ do titular); traz só o passo e o status, ex.:
 | 400 | `provider_not_configured` | provedor pedido sem variáveis de ambiente |
 | 401 | `unauthorized` | credenciais da aplicação ou token do titular recusados |
 | 401 | `wrong_password` | senha do certificado SafeWeb incorreta (só no `exchange` da SafeWeb) |
+| 402 | `insufficient_credits` | Bird ID: titular sem créditos de assinatura |
+| 403 | `holder_mismatch` | Bird ID: quem escaneou o QR não é o titular do CPF |
+| 404 | `authorization_expired` | Bird ID: `exchange` de autorização desconhecida, expirada ou já entregue |
+| 409 | `authorization_pending` | Bird ID: `exchange` antes da aprovação |
 | 422 | `validation_error` | entrada recusada pela validação (ex.: nenhum documento) |
 | 422 | `invalid_signed_document` | o PDF devolvido pelo provedor é inválido |
-| 429 | `too_many_pending` | limite de autorizações SafeWeb simultâneas |
+| 422 | `invalid_document` | Bird ID: PDF de entrada criptografado ou ilegível |
+| 429 | `too_many_pending` | limite de autorizações SafeWeb ou Bird ID simultâneas |
 | 502 | `network_error` | provedor inacessível (falha de rede) |
 
 Há também `GET /health`.
@@ -232,20 +239,114 @@ r = requests.post(f"{BASE}/v1/sign", json={
 
 ---
 
-## Assinando com Bird ID (biblioteca)
+## Assinando com Bird ID
 
-O Bird ID (Soluti) está disponível **só na biblioteca Rust** (`BirdIdSigner`).
-O `assinador-server` não tem rotas nem variáveis do Bird ID: quem integra
-recebe o callback, guarda as pendências e o token na própria aplicação.
+O Bird ID (Soluti) funciona de dois jeitos: pelo **servidor HTTP** (rotas
+`/v1/birdid/...`, desde o `assinador-server` 0.4.0) ou direto pela
+**biblioteca Rust** (`BirdIdSigner`). O cadastro da aplicação, que dá o
+`client_id`/`client_secret`, está em
+[Cadastro da aplicação no Bird ID](#cadastro-da-aplicação-no-bird-id).
 
 O titular autoriza escaneando um **QR code** no app Bird ID (ou por push,
 quando o Bird ID libera para a aplicação); o Bird ID então faz `POST` no
-`callback_url` da aplicação com um JWT, e a biblioteca troca esse JWT pelo
-access token. Não há poll do lado do Bird ID.
+`callback_url` com um JWT, que é trocado pelo access token. Não há poll do
+lado do Bird ID.
 
 > ⚠️ O `BIRDID_CALLBACK_URL` precisa ser **público** (o Bird ID chama de
 > fora). Rodando em `localhost`, use um túnel (ngrok, cloudflared). O titular
 > precisa de **créditos de assinatura** no Bird ID.
+
+### Pelo servidor HTTP
+
+O servidor recebe o callback do Bird ID em `/v1/birdid/callback`, troca o JWT
+**ali mesmo** (conferindo que quem escaneou é o titular do CPF que iniciou) e
+guarda o access token em memória até você retirá-lo. O laço do cliente é o
+mesmo dos outros provedores: `start → poll → exchange → sign`.
+
+| Passo | Requisição | Resposta |
+|---|---|---|
+| 1 | `POST /v1/birdid/auth/start` `{cpf, lifetime?}` | `{state, qr_code, challenge, auth_ttl, push_dispatched}` |
+| — | *(titular escaneia o QR; Bird ID → `POST /v1/birdid/callback` `{token, short_token}`)* | |
+| 2 | `GET /v1/birdid/auth/poll?state=...` | `{status:"pending"}`, `{status:"approved"}`, `{status:"denied", reason}` ou `{status:"expired"}` |
+| 3 | `POST /v1/birdid/auth/exchange` `{state}` | `{access_token, expires_in}` |
+| 4 | `POST /v1/sign` `{provider:"birdid", access_token, documents:[...]}` | `{signed:[{id, pdf_base64}]}` |
+
+- Mostre o `qr_code` (link `birdid://...`) como QR code, junto do `challenge`:
+  o titular confere esse número no app. `auth_ttl` é a validade do QR, em
+  segundos. `push_dispatched: false` não é erro; o QR code continua valendo.
+- `lifetime` é a validade pedida para o access token, em segundos (padrão
+  7 dias = 604800). Vencido o token, o titular escaneia outro QR (não há
+  identificador durável como o `identifier_ca` da SafeWeb).
+- O poll **nunca** traz o token: `approved` só diz que ele está pronto, e não
+  é consumido pelo poll. O token sai **uma vez**, no `exchange`; depois o
+  `state` responde `expired`.
+- `denied` com `reason: "holder_mismatch"` significa que outra pessoa
+  escaneou o QR. A recusa é entregue uma vez no poll e apagada. Não existe
+  callback de recusa do titular: sem aprovação, a autorização expira.
+- Autorizações ficam em memória por **10 minutos**; rode **uma instância só**
+  (um restart descarta as pendentes e os tokens ainda não retirados).
+- Só a rota `/v1/birdid/callback` é pública; as demais exigem o
+  `ASSINADOR_API_TOKEN`, quando definido. Recomenda-se limitar requisições por
+  IP nessa rota no proxy reverso.
+
+Erros específicos do Bird ID (formato `{error, detail}`, como nas demais rotas):
+
+| Status | `error` | Quando |
+|---|---|---|
+| 402 | `insufficient_credits` | o Bird ID recusou por falta de créditos do titular (ou sessão expirada, que dá o mesmo sinal) |
+| 403 | `holder_mismatch` | `exchange` de uma autorização recusada: quem escaneou o QR não é o titular do CPF |
+| 404 | `authorization_expired` | `exchange` de autorização desconhecida, expirada ou já entregue |
+| 409 | `authorization_pending` | `exchange` antes de o titular escanear o QR |
+| 422 | `invalid_document` | PDF de entrada criptografado ou ilegível (`/v1/sign`) |
+| 429 | `too_many_pending` | limite de autorizações simultâneas no `start` |
+
+Respostas do callback (para quem depura o túnel; o Bird ID é quem as recebe):
+
+| Status | Corpo | Quando |
+|---|---|---|
+| 200 | `{"status":"ok"}` | JWT trocado (aprovada) ou titular diferente (recusada com `holder_mismatch`) |
+| 400 | `{"error":"<motivo>"}` | corpo incoerente: falta `token` ou `short_token`, JWT malformado ou com mais de 4096 bytes, ou `short_token` do JWT diferente do enviado |
+| 401 | `{"error":"token rejected"}` | o Bird ID recusou o JWT (401, 403 ou outro 4xx); a autorização continua pendente |
+| 404 | `{"error":"unknown state"}` | `short_token` desconhecido, expirado ou já resolvido; nenhuma chamada ao Bird ID |
+| 502 | `{"error":"provider unavailable"}` | falha de rede, 5xx ou 429 do Bird ID, ou resposta de token ilegível; a autorização continua pendente |
+
+Subindo o servidor só com Bird ID (produção):
+
+```bash
+docker run --rm -p 8080:8080 \
+  -e BIRDID_CLIENT_ID=<client_id> -e BIRDID_CLIENT_SECRET=<client_secret> \
+  -e BIRDID_CALLBACK_URL=https://<seu-host>/v1/birdid/callback \
+  ghcr.io/lcsavb/assinador:latest
+```
+
+Para homologação, acrescente `-e BIRDID_BASE_URL=https://apihom.birdid.com.br
+-e BIRDID_PORTAL_URL=https://portalapihom.birdid.com.br` (as duas juntas).
+
+```python
+r = requests.post(f"{BASE}/v1/birdid/auth/start", json={"cpf": CPF}).json()
+state = r["state"]
+print("Escaneie no app Bird ID:", r["qr_code"], "desafio:", r["challenge"])
+while (r := requests.get(f"{BASE}/v1/birdid/auth/poll", params={"state": state}).json())["status"] == "pending":
+    time.sleep(3)
+assert r["status"] == "approved", r
+token = requests.post(f"{BASE}/v1/birdid/auth/exchange", json={"state": state}).json()["access_token"]
+r = requests.post(f"{BASE}/v1/sign", json={
+    "provider": "birdid", "access_token": token,
+    "documents": [{"id": "doc-1", "alias": "contrato", "pdf_base64": pdf_b64}],
+}).json()
+```
+
+Teste ao vivo pronto (gera um PDF de teste e desenha o QR no terminal, se o
+pacote Python `qrcode` ou o programa `qrencode` estiver instalado):
+
+```bash
+python3 scripts/smoke_test.py <CPF> --provider birdid [--token <ASSINADOR_API_TOKEN>]
+```
+
+### Pela biblioteca
+
+Quem usa o crate direto recebe o callback, guarda as pendências e o token na
+própria aplicação.
 
 | Passo | Chamada | Resultado |
 |---|---|---|
@@ -295,7 +396,7 @@ homologação, defina também `BIRDID_BASE_URL` e `BIRDID_PORTAL_URL` (as duas
 juntas). As conferências externas das amostras PAdES (qpdf, pdfsig,
 `openssl cms -verify`) estão em [`scripts/check_pades.sh`](scripts/check_pades.sh).
 
-| Variável (biblioteca) | Obrigatória | Default |
+| Variável (`BirdIdConfig::from_env`; as mesmas no servidor) | Obrigatória | Default |
 |---|---|---|
 | `BIRDID_CLIENT_ID` | sim | — |
 | `BIRDID_CLIENT_SECRET` | sim | — |
@@ -391,6 +492,96 @@ suporte técnico 24/7 pelos canais em [safeweb.com.br](https://safeweb.com.br).
 
 ---
 
+## Cadastro da aplicação no Bird ID
+
+Obrigatório **uma vez por ambiente**, para obter `BIRDID_CLIENT_ID`/
+`BIRDID_CLIENT_SECRET`. O cadastro é **aberto** (não exige autenticação nem
+contrato prévio). Fatos verificados ao vivo em 2026-11-29.
+
+| Ambiente | API (`BIRDID_BASE_URL`) | Portal do QR/push (`BIRDID_PORTAL_URL`) |
+|---|---|---|
+| Produção | `https://api.birdid.com.br` | `https://portalapi.birdid.com.br` |
+| Homologação | `https://apihom.birdid.com.br` | `https://portalapihom.birdid.com.br` |
+
+### 1. Cadastre a aplicação
+
+`POST <API>/v0/oauth/application` (corpo `application/json`):
+
+```bash
+curl -X POST https://api.birdid.com.br/v0/oauth/application \
+  -H 'Content-Type: application/json' \
+  -H 'Accept: application/json' \
+  -d '{
+    "name": "assinador",
+    "comments": "Microserviço de assinatura de PDFs via Bird ID",
+    "redirect_uris": ["push://", "https://<seu-host>/v1/birdid/callback"],
+    "email": "voce@exemplo.com"
+  }'
+```
+
+Resposta:
+
+```json
+{ "status": "success", "client_id": "<client_id>", "client_secret": "<client_secret>" }
+```
+
+Guarde o `client_secret` na hora: ele **não é mostrado de novo**. Repita em
+homologação, se for testar lá (são cadastros separados).
+
+> 💡 Em teste, o Bird ID chamou a `callback_url` enviada no `oauth/start`
+> mesmo sem ela estar nas `redirect_uris`. Mesmo assim, cadastre a URL pública
+> real do seu `/v1/birdid/callback`: não conte com essa tolerância.
+
+### 2. Alterar o cadastro (ex.: trocar a URL de callback)
+
+Primeiro, um token da aplicação:
+
+```bash
+curl -X POST https://api.birdid.com.br/v0/oauth/client_token \
+  -d grant_type=client_credentials \
+  -d client_id=<client_id> \
+  -d client_secret=<client_secret>
+# => { "access_token": "<token>", ... }
+```
+
+Depois, `PUT <API>/v0/oauth/client_maintenance` com o cadastro completo. O
+array `redirect_uris` **substitui** a lista: repita todas as URIs que devem
+continuar valendo.
+
+```bash
+curl -X PUT https://api.birdid.com.br/v0/oauth/client_maintenance \
+  -H 'Authorization: Bearer <token>' \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "client_id": "<client_id>",
+    "name": "assinador",
+    "comments": "Microserviço de assinatura de PDFs via Bird ID",
+    "email": "voce@exemplo.com",
+    "redirect_uris": ["push://", "https://<seu-host>/v1/birdid/callback"]
+  }'
+# => APPLICATION_UPDATED
+```
+
+### 3. O que mais é preciso
+
+- **QR code** funciona logo após o cadastro, sem nenhuma liberação.
+- **Push** no app exige permissão pedida ao comercial da Soluti. O campo
+  `can_notify` da resposta do `oauth/start` diz se está liberado; no
+  assinador, isso aparece como `push_dispatched`.
+- **Créditos:** cada titular precisa de créditos de assinatura no Bird ID.
+  Sem eles, o app mostra "créditos vencidos ou insuficientes", a API do Bird
+  responde 401 e o assinador devolve 402 `insufficient_credits`. Quem paga
+  (o titular ou a plataforma, via Wings) é acordo com a Soluti.
+- O **auto-cadastro por JWS** que a Soluti documenta exige certificado SSL
+  ICP-Brasil (Let's Encrypt não serve). Não é necessário: o cadastro aberto
+  acima basta.
+- A validação final só vale em **produção**: os certificados de homologação
+  não encadeiam na raiz ICP-Brasil, então o verificador do ITI não os aceita.
+
+> ⚠️ `client_id`/`client_secret` são credenciais: **nunca** comite no repositório.
+
+---
+
 ## Variáveis de ambiente
 
 | Variável | Obrigatória | Default | Uso |
@@ -402,7 +593,12 @@ suporte técnico 24/7 pelos canais em [safeweb.com.br](https://safeweb.com.br).
 | `SAFEWEB_CLIENT_SECRET` | para SafeWeb | — | segredo da aplicação SafeWeb |
 | `SAFEWEB_CALLBACK_URL` | para SafeWeb | — | URL pública de `/v1/safeweb/callback`, cadastrada na SafeWeb |
 | `SAFEWEB_BASE_URL` | não | API OAuth de produção da SafeWeb PSC | endpoint SafeWeb |
-| `ASSINADOR_API_TOKEN` | não | — | se definido, exigido como `Authorization: Bearer <token>` em todas as rotas, menos `/health` e `/v1/safeweb/callback` |
+| `BIRDID_CLIENT_ID` | para Bird ID | — | credencial da aplicação Bird ID |
+| `BIRDID_CLIENT_SECRET` | para Bird ID | — | segredo da aplicação Bird ID |
+| `BIRDID_CALLBACK_URL` | para Bird ID | — | URL pública de `/v1/birdid/callback` |
+| `BIRDID_BASE_URL` | não (junto com `BIRDID_PORTAL_URL`) | `https://api.birdid.com.br` | API do Bird ID (homologação: `https://apihom.birdid.com.br`) |
+| `BIRDID_PORTAL_URL` | não (junto com `BIRDID_BASE_URL`) | `https://portalapi.birdid.com.br` | portal do QR/push (homologação: `https://portalapihom.birdid.com.br`) |
+| `ASSINADOR_API_TOKEN` | não | — | se definido, exigido como `Authorization: Bearer <token>` em todas as rotas, menos `/health`, `/v1/safeweb/callback` e `/v1/birdid/callback` |
 | `ASSINADOR_BIND` | não | `0.0.0.0:8080` | endereço de escuta do servidor |
 
 ---

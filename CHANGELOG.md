@@ -1,9 +1,65 @@
 # Changelog
 
+## assinador-server 0.4.0
+
+Versão só do **servidor HTTP** (`assinador-server`, imagem Docker), que passa
+a ter o Bird ID. A biblioteca `assinador` continua na 0.4.0 (já publicada; o
+servidor usa o `BirdIdSigner` dela sem mudanças). VIDaaS e SafeWeb não mudam:
+rotas, JSON e textos de erro são os mesmos.
+
+### Rotas novas
+
+- `POST /v1/birdid/auth/start` `{cpf, lifetime?}` →
+  `{state, qr_code, challenge, auth_ttl, push_dispatched}` (`state` é o
+  `short_token` do Bird ID; `lifetime` padrão de 7 dias).
+- `POST /v1/birdid/callback` (**pública**, sem `ASSINADOR_API_TOKEN`): recebe
+  `{token, short_token}` do Bird ID e **troca o JWT ali mesmo**, conferindo o
+  CPF guardado no `start`. `short_token` desconhecido → 404 sem nenhuma
+  chamada ao Bird ID; corpo incoerente → 400; JWT recusado pelo Bird ID
+  (401/403/outro 4xx) → 401 com a autorização ainda pendente; falha de rede,
+  5xx, 429 ou resposta de token ilegível → 502, também mantendo a pendência;
+  titular diferente → 200 e a autorização vira `denied`
+  (`holder_mismatch`). O primeiro resultado vence.
+- `GET /v1/birdid/auth/poll?state=` → `pending | approved | denied | expired`
+  (nunca traz o token; `denied` vem com `reason`).
+- `POST /v1/birdid/auth/exchange` `{state}` → `{access_token, expires_in}`,
+  entregue **uma vez**.
+- `/v1/sign` aceita `provider: "birdid"`.
+
+### Armazenamento
+
+- Pendências do Bird ID em armazenamento **próprio** (`birdid_pending.rs`):
+  `short_token` → CPF e resultado, TTL de 10 minutos e limite de 10.000
+  entradas (os mesmos da SafeWeb). O armazenamento da SafeWeb não mudou.
+- O access token aprovado fica em memória até o `exchange` ou o fim do TTL;
+  nunca é logado (nem JWT, CPF ou `short_token`).
+
+### Configuração
+
+- Variáveis `BIRDID_CLIENT_ID`, `BIRDID_CLIENT_SECRET`,
+  `BIRDID_CALLBACK_URL` e, opcionais e sempre juntas, `BIRDID_BASE_URL` e
+  `BIRDID_PORTAL_URL`. Ausentes, o Bird ID fica desligado (rotas respondem
+  400 `provider_not_configured`); configuração parcial impede o servidor de
+  subir, como na SafeWeb.
+
+### Erros novos (só nas rotas do Bird ID)
+
+- 402 `insufficient_credits`, 403 `holder_mismatch`, 404
+  `authorization_expired`, 409 `authorization_pending`, 422
+  `invalid_document` e 429 `too_many_pending`.
+
+### Outros
+
+- `scripts/smoke_test.py --provider birdid` roda o fluxo ao vivo e desenha o
+  QR code no terminal.
+- README: seção "Assinando com Bird ID" cobre o servidor e há um guia de
+  [cadastro da aplicação no Bird ID](README.md#cadastro-da-aplicação-no-bird-id).
+
 ## 0.4.0
 
 Versão da **biblioteca** (`assinador`). O servidor HTTP (`assinador-server`)
-não muda nesta versão: não tem rotas nem variáveis do Bird ID.
+não mudou nesta versão; o Bird ID chegou a ele no `assinador-server` 0.4.0
+(acima).
 
 ### Provedores
 
@@ -11,7 +67,7 @@ não muda nesta versão: não tem rotas nem variáveis do Bird ID.
   VIDaaS e da SafeWeb. Autorização por QR code (ou push), callback recebido
   pela aplicação integradora, troca do JWT pelo access token com conferência
   do CPF do titular e assinatura PAdES AD-RB montada localmente. Detalhes no
-  [README](README.md#assinando-com-bird-id-biblioteca).
+  [README](README.md#pela-biblioteca).
 - O Bird ID assina com certificado vencido sem dar erro; a biblioteca escolhe
   sozinha o certificado válido da conta e nunca usa um vencido.
 - Validado em produção em 2026-11-29: o PDF assinado foi aprovado pelo
