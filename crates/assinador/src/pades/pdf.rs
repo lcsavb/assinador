@@ -44,6 +44,12 @@ pub(crate) fn prepare(
     if doc.is_encrypted() || doc.was_encrypted() {
         return Err(PadesError::EncryptedPdf);
     }
+    // Xref reconstruída pelo lopdf (offsets errados, tabela ilegível): a
+    // atualização anexada sairia sem `/Prev` válido e quebraria o arquivo.
+    // Recusamos qualquer recuperação, por prudência.
+    if doc.xref_recovery.is_some() {
+        return Err(invalid("tabela xref danificada"));
+    }
     let page_id = *doc
         .get_pages()
         .get(&1)
@@ -353,6 +359,50 @@ mod tests {
             .collect()
     }
 
+    /// Offset gravado depois do último `startxref` do arquivo.
+    fn startxref(pdf: &[u8]) -> i64 {
+        let at = pdf
+            .windows(9)
+            .rposition(|w| w == b"startxref")
+            .expect("startxref");
+        std::str::from_utf8(&pdf[at + 9..])
+            .unwrap()
+            .split_whitespace()
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap()
+    }
+
+    /// `/Prev` da última seção xref (tabela + trailer ou xref stream),
+    /// lido dos bytes: o lopdf remove `/Prev` do trailer ao carregar.
+    fn last_prev(pdf: &[u8]) -> i64 {
+        let section = &pdf[usize::try_from(startxref(pdf)).unwrap()..];
+        let at = section
+            .windows(5)
+            .position(|w| w == b"/Prev")
+            .expect("/Prev");
+        let digits: String = section[at + 5..]
+            .iter()
+            .skip_while(|b| b.is_ascii_whitespace())
+            .take_while(|b| b.is_ascii_digit())
+            .map(|&b| char::from(b))
+            .collect();
+        digits.parse().unwrap()
+    }
+
+    /// A saída recarrega sem reconstruir a xref e a seção anexada aponta
+    /// (`/Prev`) para a xref do arquivo de entrada.
+    fn assert_linked_to(input: &[u8], output: &[u8], doc: &Document) {
+        assert!(
+            doc.xref_recovery.is_none(),
+            "xref reconstruída: {:?}",
+            doc.xref_recovery
+        );
+        assert!(startxref(output) > i64::try_from(input.len()).unwrap());
+        assert_eq!(last_prev(output), startxref(input));
+    }
+
     fn page1_annots(doc: &Document) -> Vec<Object> {
         let page = doc.get_pages()[&1];
         let annots = doc
@@ -410,6 +460,7 @@ mod tests {
         for (name, pdf) in samples() {
             let embedded = prepared(&pdf).embed(&[0xAB; 100]).expect("embed");
             let doc = Document::load_mem(&embedded).expect(name);
+            assert_linked_to(&pdf, &embedded, &doc);
             assert_eq!(doc.get_pages().len(), 2, "{name}");
             let af = acroform(&doc);
             assert_eq!(af.get(b"SigFlags").unwrap().as_i64().unwrap(), 3, "{name}");
@@ -585,6 +636,29 @@ mod tests {
     }
 
     #[test]
+    fn appended_trailer_points_to_the_original_xref() {
+        for (name, pdf) in samples() {
+            let embedded = prepared(&pdf).embed(&[7; 32]).unwrap();
+            let doc = Document::load_mem(&embedded).expect(name);
+            assert_linked_to(&pdf, &embedded, &doc);
+        }
+    }
+
+    #[test]
+    fn rejects_a_pdf_whose_xref_must_be_rebuilt() {
+        for (name, pdf) in samples() {
+            let at = pdf.windows(9).rposition(|w| w == b"startxref").unwrap();
+            let mut broken = pdf[..at].to_vec();
+            broken.extend_from_slice(b"startxref\n999\n%%EOF\n");
+            let err = prepare(&broken, &PROFILE, fixed_time()).err();
+            assert!(
+                matches!(&err, Some(PadesError::InvalidPdf(msg)) if msg.contains("xref")),
+                "{name}: {err:?}"
+            );
+        }
+    }
+
+    #[test]
     fn rejects_garbage_and_encrypted_input() {
         let err = prepare("não é pdf".as_bytes(), &PROFILE, fixed_time())
             .err()
@@ -615,6 +689,7 @@ mod tests {
 
         let embedded = prepared(&pdf).embed(&[1, 2, 3]).unwrap();
         let doc = Document::load_mem(&embedded).unwrap();
+        assert_linked_to(&pdf, &embedded, &doc);
 
         let all = fields(&doc);
         assert_eq!(all.len(), 2);
@@ -641,6 +716,7 @@ mod tests {
             assert_eq!(&second[..first.len()], first.as_slice(), "{name}");
 
             let doc = Document::load_mem(&second).unwrap();
+            assert_linked_to(&first, &second, &doc);
             let names: Vec<&[u8]> = signature_fields(&doc)
                 .iter()
                 .map(|f| f.get(b"T").unwrap().as_str().unwrap())
@@ -683,6 +759,7 @@ mod tests {
 
         let embedded = prepared(&pdf).embed(&[9]).unwrap();
         let doc = Document::load_mem(&embedded).unwrap();
+        assert_linked_to(&pdf, &embedded, &doc);
         assert_eq!(fields(&doc).len(), 2);
         assert_eq!(page1_annots(&doc).len(), 2);
         assert_eq!(
