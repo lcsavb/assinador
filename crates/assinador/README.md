@@ -1,9 +1,10 @@
 # assinador (lib)
 
-Biblioteca Rust para assinatura digital de PDFs via VIDaaS ou SafeWeb
+Biblioteca Rust para assinatura digital de PDFs via VIDaaS, SafeWeb ou Bird ID
 (ICP-Brasil). O exemplo abaixo é o da VIDaaS; a `SafeWebSigner` segue o fluxo
 de Certificado de Atributo (`begin_authorization` → callback → `exchange`) e
-assina pela mesma `DocumentSigningPort`.
+assina pela mesma `DocumentSigningPort`. O Bird ID tem exemplo próprio em
+[Bird ID](#bird-id).
 
 A `VidaasSigner` orquestra o fluxo completo: `begin_authorization` (dispara o
 push) → `poll` (aguarda a aprovação no celular) → `exchange` (obtém o access
@@ -49,12 +50,163 @@ async fn assinar(pdf_bytes: Vec<u8>) -> Result<Vec<u8>, Box<dyn std::error::Erro
 }
 ```
 
+## Bird ID
+
+A `BirdIdSigner` autoriza por **QR code** (e push, quando o Bird ID libera para
+a aplicação): `begin_authorization` → o titular escaneia o QR no app Bird ID →
+o Bird ID faz `POST` no `callback_url` → `exchange` → `sign_documents`. Não há
+poll: **receber o callback é responsabilidade de quem integra** (uma rota HTTP
+pública na sua aplicação), assim como guardar o CPF de quem iniciou cada
+autorização e o access token.
+
+```rust
+use assinador::{
+    AccessToken, BirdIdCallback, BirdIdConfig, BirdIdOutcome, BirdIdSigner,
+    DocumentSigningPort, SigningError, UnsignedDocument,
+};
+
+// BIRDID_CLIENT_ID, BIRDID_CLIENT_SECRET, BIRDID_CALLBACK_URL e, para
+// homologação, BIRDID_BASE_URL + BIRDID_PORTAL_URL (as duas juntas).
+let signer = BirdIdSigner::new(BirdIdConfig::from_env()?);
+
+// 1. abre a autorização, pedindo um token de 7 dias
+let auth = signer.begin_authorization("12345678900", 604800).await?;
+// mostre auth.qr_code como QR code e auth.challenge (o titular confere o
+// número no app); guarde a pendência auth.short_token → CPF de quem iniciou.
+pendentes.insert(auth.short_token.clone(), "12345678900".to_owned());
+
+// 2. handler do callback (POST no BIRDID_CALLBACK_URL). Devolve o status HTTP.
+//    `Pendentes` é o seu armazenamento short_token → CPF (TTL de 5 a 10 min);
+//    `get` devolve uma cópia do CPF.
+async fn birdid_callback(signer: &BirdIdSigner, pendentes: &Pendentes, body: &[u8]) -> u16 {
+    let Ok(callback) = serde_json::from_slice::<BirdIdCallback>(body) else {
+        return 400;
+    };
+    let (short_token, token) = match callback.outcome() {
+        BirdIdOutcome::Approved { short_token, token } => (short_token, token),
+        // corpo incoerente: 400, sem mexer em nenhuma pendência
+        _ => return 400,
+    };
+    // CPF guardado no passo 1 para este short_token, nunca do callback.
+    // Só consulta (`get`): a pendência ainda não é removida.
+    let Some(cpf) = pendentes.get(&short_token) else {
+        return 200; // desconhecido ou já resolvido: não chama o Bird ID
+    };
+    // `exchange` prova o JWT e confere que o titular é esse CPF.
+    // Erros vão para o log (o `Display` não traz JWT, token nem CPF) e
+    // nunca são ecoados na resposta.
+    match signer.exchange(&token, &cpf).await {
+        Ok(access) => {
+            // access.value vale access.expires_in segundos; guarde-o.
+            pendentes.remove(&short_token);
+            guardar_token(access);
+            200
+        }
+        Err(SigningError::HolderMismatch) => {
+            // outra pessoa escaneou: encerra a pendência como recusada
+            pendentes.remove(&short_token);
+            200
+        }
+        Err(err @ SigningError::Unauthorized(_)) => {
+            // JWT falso ou expirado: a pendência CONTINUA pendente, porque o
+            // callback verdadeiro ainda pode chegar
+            tracing::warn!(error = %err, "birdid exchange rejeitado");
+            401
+        }
+        Err(err) => {
+            // rede, provedor: mantém a pendência
+            tracing::warn!(error = %err, "birdid exchange falhou");
+            502
+        }
+    }
+}
+
+// 3. assina: escolhe o certificado válido da conta, pede ao Bird ID as
+//    assinaturas dos hashes numa chamada só, monta o PAdES localmente e
+//    confere cada assinatura antes de devolver o PDF.
+async fn assinar(
+    signer: &BirdIdSigner,
+    access: &AccessToken,
+    pdf_bytes: Vec<u8>,
+) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    let mut signed = signer
+        .sign_documents(
+            &access.value,
+            vec![UnsignedDocument { id: "doc-1".into(), alias: "receita".into(), pdf_bytes }],
+        )
+        .await?;
+    Ok(signed.remove(0).signed_pdf_bytes)
+}
+```
+
+Pontos importantes:
+
+- Remova a pendência só quando o `exchange` terminar com `Ok` ou
+  `HolderMismatch`. Removê-la antes deixaria um callback forjado (JWT falso,
+  `short_token` copiado do QR) queimar a autorização verdadeira. O primeiro
+  resultado vence; callbacks repetidos caem no `200` de "desconhecido".
+- `BirdIdOutcome::Approved` só diz que o corpo é coerente (o `shortToken` do
+  JWT bate com o `short_token`); a assinatura do JWT não é verificável. Quem
+  prova o JWT é o `exchange`.
+- `push_dispatched: false` não é erro: o QR code continua valendo.
+- O Bird ID **aceita assinar com certificado vencido**; a `BirdIdSigner`
+  descarta os vencidos e os não RSA antes de pedir a assinatura. Sem nenhum
+  válido, a assinatura falha com `ProviderError`.
+- `InsufficientCredits` = o Bird ID recusou o uso do certificado por falta de
+  créditos de assinatura do titular (ou sessão expirada: os dois dão o mesmo
+  sinal).
+- A assinatura sai com `/SubFilter /PBAD.PAdES`, igual à da Valid, e foi
+  aprovada pelo verificador do ITI. Leitores genéricos (ex.: `pdfsig`) não
+  reconhecem esse `SubFilter` e mostram "tipo desconhecido"; confira com
+  [validar.iti.gov.br](https://validar.iti.gov.br) ou com `openssl cms -verify`.
+
+Teste ao vivo, sem servidor: `cargo run -p assinador --example birdid_live --
+<CPF>` sobe um listener mínimo para o callback (exponha com `ngrok http 8089`),
+assina um PDF de teste e grava `signed-birdid.pdf`. Detalhes no cabeçalho de
+[`examples/birdid_live.rs`](examples/birdid_live.rs).
+
+## Outros PSCs: `pades` + `RawHashSigner`
+
+O módulo `pades` não depende do Bird ID. Um PSC que só assina hashes (RSA
+PKCS#1 v1.5 sobre SHA-256) entra implementando `RawHashSigner`; a biblioteca
+prepara o PDF, monta os atributos assinados com a política AD-RB da ICP-Brasil,
+confere cada assinatura com a chave pública do certificado e embute o CMS:
+
+```rust
+use assinador::pades::{self, HashRequest, PadesProfile, RawHashSigner, SignerCertificate};
+use assinador::DocumentSigningError;
+
+struct MeuPsc { /* cliente HTTP, token */ }
+
+#[async_trait::async_trait]
+impl RawHashSigner for MeuPsc {
+    async fn sign_sha256(&self, reqs: &[HashRequest]) -> Result<Vec<Vec<u8>>, DocumentSigningError> {
+        // uma assinatura por HashRequest, na mesma ordem (req.hash é o SHA-256)
+        todo!()
+    }
+}
+
+let cert = SignerCertificate::from_pem(&pem_do_psc)?;
+let signed = pades::sign_documents(
+    &MeuPsc { /* ... */ }, &cert, &PadesProfile::ICP_BRASIL_AD_RB,
+    std::time::SystemTime::now(), documentos,
+).await?;
+let relatorio = assinador::verify_integrity(&signed[0].signed_pdf_bytes)?;
+```
+
+`PadesProfile::ETSI_CADES_AD_RB` grava `/ETSI.CAdES.detached` com a mesma
+política, para leitores que não conhecem `PBAD.PAdES`.
+
 ## Configuração
 
 `VidaasConfig::from_env()` lê `VIDAAS_CLIENT_ID`, `VIDAAS_CLIENT_SECRET` e
 (opcional) `VIDAAS_BASE_URL`. Ou construa com `VidaasConfig::new(base_url,
 client_id, client_secret)` (`SafeWebConfig::new` leva também a `callback_url`).
 As URLs de produção são `VIDAAS_DEFAULT_BASE_URL` e `SAFEWEB_DEFAULT_BASE_URL`.
+`BirdIdConfig::from_env()` lê as cinco `BIRDID_*` (veja [Bird ID](#bird-id)) ou
+`BirdIdConfig::new(api_base_url, portal_url, client_id, client_secret,
+callback_url)`; produção: `BIRDID_DEFAULT_BASE_URL` e
+`BIRDID_DEFAULT_PORTAL_URL`.
 
 Como obter as credenciais:
 [VIDaaS](https://github.com/lcsavb/assinador#cadastro-da-aplicação-no-valid-psc) ·
@@ -72,9 +224,10 @@ o host ou a imagem precisa ter as CAs instaladas. A alternativa é a feature
 
 ## Multi-provedor
 
-A trait `DocumentSigningPort` abstrai a assinatura; `VidaasSigner` e
-`SafeWebSigner` a implementam. `SigningDispatcher` roteia por nome de provedor
-(`"vidaas"` ou `"safeweb"`).
+A trait `DocumentSigningPort` abstrai a assinatura; `VidaasSigner`,
+`SafeWebSigner` e `BirdIdSigner` a implementam. `SigningDispatcher` roteia por
+nome de provedor (`"vidaas"`, `"safeweb"` ou `"birdid"`, este registrado com
+`with_birdid`).
 
 ## Erros
 
@@ -88,10 +241,33 @@ Uma resposta HTTP de erro do provedor chega como uma `Rejection` com `step`,
   401/403). Na assinatura, `DocumentSigningError::AuthenticationError`.
 - `SigningError::Rejected` (`DocumentSigningError::Rejected` na assinatura):
   qualquer outro status de erro, inclusive 5xx.
+- `SigningError::InsufficientCredits` (`DocumentSigningError::InsufficientCredits`
+  na assinatura): Bird ID recusou o uso do certificado por falta de créditos
+  (ou sessão expirada).
+
+Sem `Rejection`: `SigningError::HolderMismatch` (Bird ID: o CPF autenticado na
+troca não é o esperado) e `DocumentSigningError::InvalidDocument` (PDF de
+entrada ilegível, criptografado ou não suportado pelo módulo `pades`).
 
 O corpo pode trazer dados do titular: fica fora do `Display` e do `Debug`, e a
 biblioteca não o registra em log (registra passo, status e tamanho, em `warn`).
 Se quiser registrá-lo, mascare antes. Os `Display` são mensagens em português.
+
+## Migração de 0.3 para 0.4
+
+Nada muda para quem usa só VIDaaS e SafeWeb, exceto o MSRV.
+
+- MSRV **1.88** (`rust-version`). Com exatamente 1.88, fixe `aes` em 0.9.2
+  (`cargo update -p aes --precise 0.9.2`): as versões 0.9.3+ (puxadas pelo
+  `lopdf`) pedem 1.89. Alternativa: `incompatible-rust-versions = "fallback"`
+  na seção `[resolver]` do `.cargo/config.toml`.
+- Variantes novas: `SigningError::{HolderMismatch, InsufficientCredits}` e
+  `DocumentSigningError::{InsufficientCredits, InvalidDocument}`. Os dois enums
+  já eram `#[non_exhaustive]`: quem tem braço `_` no `match` não muda nada.
+- `SigningDispatcher::with_birdid` registra o Bird ID; sem ele,
+  `get_signer("birdid")` responde "Provedor não configurado".
+- Novo módulo público `pades` (veja acima). Dependências novas: `lopdf`, `cms`,
+  `der`, `x509-cert`, `spki`, `const-oid`, `rsa`.
 
 ## Migração de 0.2 para 0.3
 

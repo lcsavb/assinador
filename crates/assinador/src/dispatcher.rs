@@ -8,6 +8,7 @@ use crate::port::{DocumentSigningError, DocumentSigningPort};
 pub struct SigningDispatcher {
     vidaas: Option<Arc<dyn DocumentSigningPort>>,
     safeweb: Option<Arc<dyn DocumentSigningPort>>,
+    birdid: Option<Arc<dyn DocumentSigningPort>>,
 }
 
 impl SigningDispatcher {
@@ -26,7 +27,12 @@ impl SigningDispatcher {
         self
     }
 
-    /// `provider`: `"vidaas"` ou `"safeweb"`.
+    pub fn with_birdid(mut self, signer: Arc<dyn DocumentSigningPort>) -> Self {
+        self.birdid = Some(signer);
+        self
+    }
+
+    /// `provider`: `"vidaas"`, `"safeweb"` ou `"birdid"`.
     pub fn get_signer(
         &self,
         provider: &str,
@@ -34,6 +40,7 @@ impl SigningDispatcher {
         let slot = match provider {
             "vidaas" => &self.vidaas,
             "safeweb" => &self.safeweb,
+            "birdid" => &self.birdid,
             _ => {
                 return Err(DocumentSigningError::ProviderError(format!(
                     "Provedor de certificado desconhecido: {provider}"
@@ -81,5 +88,25 @@ mod tests {
         let d = SigningDispatcher::new(Arc::new(StubSigner("VIDaaS")));
         assert!(matches!(d.get_signer("bogus"), Err(DocumentSigningError::ProviderError(_))));
         assert!(matches!(d.get_signer("safeweb"), Err(DocumentSigningError::ProviderError(_))));
+    }
+
+    #[test]
+    fn routes_birdid() {
+        let d = SigningDispatcher::new(Arc::new(StubSigner("VIDaaS")))
+            .with_safeweb(Arc::new(StubSigner("SafeWeb")))
+            .with_birdid(Arc::new(StubSigner("BirdID")));
+        assert_eq!(d.get_signer("birdid").unwrap().provider_name(), "BirdID");
+        // Os outros continuam onde estavam.
+        assert_eq!(d.get_signer("vidaas").unwrap().provider_name(), "VIDaaS");
+        assert_eq!(d.get_signer("safeweb").unwrap().provider_name(), "SafeWeb");
+    }
+
+    #[test]
+    fn rejects_unconfigured_birdid() {
+        let d = SigningDispatcher::new(Arc::new(StubSigner("VIDaaS")));
+        let Err(DocumentSigningError::ProviderError(message)) = d.get_signer("birdid") else {
+            panic!("birdid sem configuração deveria falhar");
+        };
+        assert_eq!(message, "Provedor não configurado: birdid");
     }
 }

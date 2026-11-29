@@ -648,3 +648,743 @@ reading rx's UI layer showed the working call passes `resp.authorization_token`
 Library + microservice complete, 22 tests green, and a **real ICP-Brasil
 signature** produced against production VIDaaS (`/Type /Sig`, `/SubFilter
 /PBAD.PAdES`). The one bug that mocks hid was caught and fixed by the live run.
+
+---
+
+## Bird ID — Task 1 — Dependencies, MSRV and the signature policy
+
+### `const` and fixed-size arrays (`[u8; 32]`)
+`PA_PADES_AD_RB_V1_3` in `pades/policy.rs` is a `const`: the value is computed at
+compile time and inlined wherever it's used — no allocation, no runtime init.
+Its hash field is `[u8; 32]`, an array whose length is **part of the type**. A
+SHA-256 digest is always 32 bytes, so the type itself rules out "a 31-byte hash";
+compare with `Vec<u8>` (any length, heap-allocated) or `&[u8]` (a borrowed slice
+of any length). Strings in a `const` are `&'static str`: they live in the binary
+for the whole program, so no owner is needed.
+
+### `include_bytes!`
+`const PA: &[u8] = include_bytes!("../../tests/fixtures/PA_PAdES_AD_RB_v1_3.der");`
+embeds the file into the compiled test binary as a `&'static [u8; N]`. The path is
+relative to the **source file**, not the crate root. We keep it inside
+`#[cfg(test)]`, so the 4.7 KB file never ends up in the library users get.
+
+### Crate features
+`der = { version = "0.7", features = ["derive", "oid", "alloc"] }` turns on
+optional parts of a crate (here: `#[derive(Sequence)]`, OID types, heap-backed
+types). Features are **additive and unified**: if any crate in the graph enables
+a feature, everyone gets it. That's why `der/std` reaches us indirectly through
+`x509-cert`'s default features.
+
+### MSRV (Minimum Supported Rust Version)
+`rust-version = "1.88"` declares the oldest compiler the crate supports; the CI
+`msrv` job checks it with `dtolnay/rust-toolchain@1.88`. MSRV is about the whole
+dependency **graph**, not only our code: `lopdf 0.47` pulls `aes 0.9.4`, which
+needs Rust 1.89. Fix: `cargo update -p aes --precise 0.9.2` pins an older,
+compatible version in `Cargo.lock` (and the lock file is committed). Never run a
+broad `cargo update` afterwards, or the pin is lost.
+
+### DER/ASN.1 as TLV (tag, length, value)
+DER encodes everything as **Tag, Length, Value**. The policy file starts with
+`30 82 12 68`: tag `0x30` = SEQUENCE, `0x82` = "the length takes the next 2
+bytes", `0x1268` = 4712 bytes of value (4 + 4712 = 4716, the file size). It ends
+with `04 20` + 32 bytes: tag `0x04` = OCTET STRING, length `0x20` = 32 — the
+policy's own hash. The test proves that hash is SHA-256 of `body[4..]` (the
+fields after the outer header), i.e. the *internal* hash, which differs from the
+SHA-256 of the whole file published on the LPA list.
+
+### TDD: RED is "doesn't compile"
+The first `cargo test -p assinador pades::policy` failed with
+`E0425: cannot find value PA_PADES_AD_RB_V1_3` — in Rust, a missing item is a
+compile error, which counts as the failing step before writing the constant.
+
+## Bird ID — Task 2 — `SignerCertificate`
+
+### PEM × DER
+DER is the binary ASN.1 encoding of the certificate; PEM is the same bytes in
+base64 between `-----BEGIN CERTIFICATE-----` / `-----END CERTIFICATE-----` lines,
+so it survives JSON and e-mail. `from_pem` finds the **first** BEGIN…END block
+(a provider may send the whole chain), decodes it with `der::pem::decode_vec`
+and hands the bytes to `from_der`. The test `parses_pem_and_keeps_the_original_der`
+decodes the base64 "by hand" and compares.
+
+### Constructors that return `Result`
+`pub fn from_der(der: &[u8]) -> Result<Self, PadesError>` — Rust has no
+"constructor that throws": a fallible constructor is just an associated function
+returning `Result`. The `?` operator plus `map_err` turns the library's error
+into our `PadesError::InvalidCertificate(String)`:
+`Certificate::from_der(der).map_err(|e| invalid(&format!("DER malformado: {e}")))?`.
+(`TryFrom<&[u8]>` would be the trait-based alternative; named functions read
+better when there are two input formats.)
+
+### Keeping the original bytes
+`struct SignerCertificate { der: Vec<u8>, parsed: Certificate }` stores both.
+The CMS signature hashes the certificate (`signingCertificateV2`) and embeds it;
+both must be the exact bytes the CA issued. Re-encoding the parsed struct is
+*usually* identical (test `parsed_matches_the_kept_der`), but "usually" is not
+good enough for a hash.
+
+### `SystemTime`
+`validity.not_after.to_system_time()` converts the ASN.1 time (UTCTime before
+2050, GeneralizedTime after — our test cert ends in 2126) into
+`std::time::SystemTime`, which supports `<=` and `+ Duration`. `is_valid_at`
+includes both ends, as RFC 5280 says.
+
+### Manual `Debug` to keep the CPF out of logs
+The subject CN is `NOME:CPF`. A `#[derive(Debug)]` would print it, so
+`impl fmt::Debug for SignerCertificate` prints only `der_len` and `not_after`
+and ends with `finish_non_exhaustive()` (renders `..`, signalling hidden
+fields). The test `debug_hides_the_subject_and_its_cpf` guards it.
+
+### Temporary `allow(dead_code)`
+`#[cfg_attr(not(test), allow(dead_code))]` on `parsed()` silences "never used"
+only in the non-test build, until Task 6 uses it; `cfg_attr(cond, attr)` applies
+`attr` only when `cond` holds.
+
+## Bird ID — Task 3 — Signed attributes (DER)
+
+### `#[derive(Sequence)]`
+`#[derive(Clone, Debug, PartialEq, Eq, Sequence)] struct IssuerSerial { issuer: GeneralNames, serial_number: SerialNumber }`
+generates both `Encode` and `Decode` for an ASN.1 `SEQUENCE`: the fields are
+encoded in declaration order, so the struct *is* the ASN.1 definition. Field
+names are free (`serial_number` for `serialNumber`); only order and types matter.
+
+### `OPTIONAL` and `DEFAULT` become `Option<T>` (or vanish)
+`issuer_serial: Option<IssuerSerial>` — `None` is simply not written.
+`ESSCertIDv2.hashAlgorithm` is `DEFAULT id-sha256`, and DER forbids encoding a
+value equal to its DEFAULT, so for SHA-256 the field never appears: our
+`EssCertIdV2` has no such field at all. (A struct that also accepted other hash
+algorithms would need `#[asn1(default = ...)]`.)
+
+### `SET OF` is sorted in DER
+DER requires the elements of a `SET OF` sorted by their encoded bytes.
+`SetOfVec::try_from(attrs)` sorts on construction, so the order we write the
+four attributes in `build` doesn't matter. The output order (contentType,
+messageDigest, sigPolicyId, signingCertificateV2) matches the Valid reference.
+
+### OIDs as constants
+`const SIG_POLICY_ID: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.9.16.2.15");`
+— `new_unwrap` is a `const fn`: an invalid string fails **at compile time**.
+The policy OID comes from a `&'static str` field at runtime, so there we use
+the fallible `ObjectIdentifier::new(policy.oid)` and map the error.
+
+### Implicit tags: why the signed bytes start with `0x31`
+Inside `SignerInfo` the attributes are `[0] IMPLICIT SET OF Attribute`, written
+with tag `0xA0` (implicit = the context tag *replaces* the `SET` tag). RFC 5652
+§5.4 says the signature covers the *explicit* `SET OF` encoding, so
+`SignedAttributes::der()` encodes the plain `SetOfVec` (tag `0x31`) and
+`sha256()` hashes that. `GeneralName::DirectoryName` is the opposite case:
+`Name` is a CHOICE, which cannot be tagged implicitly, so `[4]` is EXPLICIT
+(wraps the `SEQUENCE`) — `openssl asn1parse` shows `cont [ 4 ]` then `SEQUENCE`.
+
+### `Any` vs `AnyRef<'a>`
+An attribute value is `ANY`. `AnyRef<'a>` *borrows* its bytes from the input
+buffer (zero-copy decoding, tied to lifetime `'a`); `Any` *owns* a `Vec<u8>`.
+We build values from temporaries, so we need the owned one:
+`Any::encode_from(&uri)` (it requires `Tagged + EncodeValue`, i.e. "knows its
+tag and can write its value", which is why `attribute` takes
+`value: &(impl Tagged + EncodeValue)`). Going back: `any.decode_as::<OctetString>()`.
+
+### Byte-identical test as the oracle
+`sig_policy_id_is_byte_identical_to_the_valid_reference` compares our
+`SignaturePolicyId::to_der()` with the hex bytes cut from a PDF signed by Valid.
+If it ever fails, `openssl asn1parse -inform DER` on both sides shows where the
+TLV trees diverge.
+
+## Bird ID — Task 4 — Verifying the raw signature and assembling `SignedData`
+
+### RSA PKCS#1 v1.5 and `DigestInfo`
+A PKCS#1 v1.5 signature over SHA-256 does not sign the 32-byte hash alone: it
+signs `DigestInfo ::= SEQUENCE { AlgorithmIdentifier(sha256), OCTET STRING hash }`,
+a DER prefix that says *which* hash this is. A PSC that signs the bare hash
+produces a mathematically valid RSA signature that every verifier rejects. The
+test `rejects_a_signature_of_the_bare_hash_without_digest_info` builds exactly
+that with `private_key().sign(Pkcs1v15Sign::new_unprefixed(), hash)` and checks
+we answer `SignatureMismatch`.
+
+### `Verifier` and `PrehashSigner`: two traits, two jobs
+`VerifyingKey::<Sha256>::new(public_key).verify(signed_attrs_der, &signature)`
+— `Verifier::verify` takes the **message** and hashes it itself; the type
+parameter `<Sha256>` picks both the hash and the `DigestInfo` prefix. The test
+double does the opposite, like Bird ID, which only ever sees the hash:
+`SigningKey::<Sha256>::new(key).sign_prehash(hash)` (`hazmat::PrehashSigner`,
+"hazmat" because you promise the bytes really are a SHA-256). Traits are only
+usable when in scope, hence `use rsa::signature::Verifier;`.
+
+### Verify before embedding
+`assemble` calls `verify_raw_signature` first, so a CMS with a wrong signature
+can never be built — the guarantee lives in the type that produces the bytes,
+not in every caller remembering to check. Every format or math error is
+collapsed into one variant with `.map_err(|_| PadesError::SignatureMismatch)`:
+the caller doesn't need to know *why* the bytes were wrong.
+
+### `Any::from_der` to wrap one structure in another
+`ContentInfo.content` is `[0] EXPLICIT ANY`. We encode the `SignedData`
+first, then `Any::from_der(&signed_data.to_der()?)` turns those bytes back into
+an owned "any TLV" value that `ContentInfo` can hold. On the way back the test
+does `content_info.content.decode_as::<SignedData>()`.
+
+### Newtypes without the convenience impl
+`CertificateSet(pub SetOfVec<CertificateChoices>)` only implements
+`TryFrom<Vec<_>>` with the `cms/std` feature. Instead of adding a feature we
+build the inner set and wrap it: `SetOfVec::try_from(vec![..]).map(CertificateSet)`
+— a tuple-struct name is also a function `fn(SetOfVec<_>) -> CertificateSet`.
+
+### Testing raw DER order
+`SetOfVec` re-sorts when **decoding**, so decode-based tests can't notice if
+`der()` ever emits attributes out of order. `signed_attributes_der_is_in_strict_der_order`
+walks the raw TLVs with `SliceReader::tlv_bytes()` and compares neighbours as
+byte slices (`pair[0] < pair[1]` — slices compare lexicographically).
+
+## Bird ID — Task 5 — Preparing the PDF (incremental update, `ByteRange`, `/Contents`)
+
+### PDF structure and incremental updates
+A PDF is a list of numbered objects (`12 0 obj … endobj`), a cross-reference
+table (`xref`: object number → byte offset) and a `trailer` pointing at the
+catalog (`/Root`). An **incremental update** appends new versions of changed
+objects plus a new xref section whose trailer has `/Prev` (the previous xref).
+Nothing before the old end of file changes, which is what keeps earlier
+signatures valid. `lopdf::IncrementalDocument::create_from(pdf.to_vec(), doc)`
+keeps the original bytes and a `new_document` for the appended objects;
+`opt_clone_object_to_new_document(id)` copies an old object into the update so
+we can modify it (the page gets a widget in `/Annots`, the catalog an
+`/AcroForm`). The test `original_bytes_are_an_untouched_prefix` checks
+`p.bytes[..pdf.len()] == pdf` for both a classic xref and an xref stream.
+
+### Placeholders, then patching bytes in place
+The digest must cover the final file, but the final file contains the
+signature. The way out: write `/ByteRange[0 1000000000 1000000000 1000000000]`
+(fixed-width numbers) and `/Contents<000…0>` (16,384 zero bytes as hex), then,
+**only in the appended part**, find both markers and overwrite the numbers with
+the real offsets padded with spaces — the file length never changes. Later
+`embed` writes the CMS as lowercase hex over the zeros.
+
+### Slices, `windows()` and offset arithmetic
+`hay[from..].windows(needle.len()).position(|w| w == needle)` slides a window
+over a `&[u8]`; the position is relative to `from`, so we add it back to get an
+absolute `usize` offset. `find_once` also rejects a second occurrence, so a
+weird PDF can never make us patch the wrong place. Indexing past the end of a
+slice panics, which is why `bytes.get(..pdf.len()) != Some(pdf)` (returns
+`Option`) is used for the prefix check instead of `&bytes[..pdf.len()]`.
+
+### Lifetimes in parsing: borrow or own?
+A search function can return a borrowed view: `fn find<'a>(hay: &'a [u8], ..)
+-> Option<&'a [u8]>` — the result lives as long as the buffer. In the tests,
+`fn resolve<'a>(doc: &'a Document, obj: &'a Object) -> &'a Object` does exactly
+that. `PreparedPdf`, however, **owns** `bytes: Vec<u8>`: the output is a new,
+longer buffer that we still mutate, so borrowing the caller's `&[u8]` would be
+both wrong (it's a different buffer) and would tie `PreparedPdf` to the
+caller's lifetime.
+
+### `embed(self, ..)`: consuming methods
+`fn embed(mut self, cms_der: &[u8]) -> Result<Vec<u8>, _>` takes `self` by
+value: the `PreparedPdf` is moved in, its `Vec` is patched and returned without
+a copy, and the compiler forbids using the prepared PDF afterwards (no
+"embed twice" bug). `mut self` just lets the body mutate what it now owns.
+
+### Clone, modify, put back (working around the borrow checker)
+To append to `/Fields` we need `&mut` to the AcroForm dictionary *and* `&mut
+IncrementalDocument` (to clone an indirect `/Fields` array). Both live in the
+same document, so we clone the dictionary out (`get_dictionary(id).cloned()`),
+modify it with `append_to_array(&mut inc, &mut dict, b"Fields", ..)`, and
+`set_object(id, dict)` back. Small dictionaries make the clone cheap.
+
+### Encrypted PDFs: `is_encrypted()` is not enough
+lopdf silently decrypts a PDF whose user password is empty and drops
+`/Encrypt` from the trailer, so `is_encrypted()` is `false`. We also check
+`was_encrypted()`; removing that check makes `rejects_garbage_and_encrypted_input`
+fail (the file would be "signed" with re-encrypted objects).
+
+## Bird ID — Task 6 — `sign_documents`, `RawHashSigner` and `verify_integrity`
+
+### A trait as the contract with whoever holds the key
+`RawHashSigner` is all the `pades` module needs from a PSC: "give me RSA
+signatures for these SHA-256 hashes, in order". Bird ID implements it in
+production, `TestKeySigner` in tests, and any other hash-only provider can
+plug in later. `sign_documents` takes `signer: &dyn RawHashSigner` — a *trait
+object*: one compiled function that calls the method through a vtable,
+instead of a generic `<S: RawHashSigner>` that is compiled again per type.
+`Send + Sync` in `pub trait RawHashSigner: Send + Sync` lets the server share
+one signer between tokio tasks.
+
+### `async_trait`
+Plain `async fn` in traits can't be used through `dyn` yet, so
+`#[async_trait]` rewrites `async fn sign_sha256(..)` into a method that
+returns `Pin<Box<dyn Future + Send>>`. The attribute must be on **both** the
+trait and every `impl` (see `TestKeySigner`, `WrongSigner`, and the test
+doubles `CountingSigner`/`ShortSigner` in `pades/mod.rs`).
+
+### `impl From<PadesError> for DocumentSigningError` and `?`
+`?` does more than return early: on `Err(e)` it returns `Err(From::from(e))`.
+With
+
+```rust
+impl From<PadesError> for DocumentSigningError {
+    fn from(err: PadesError) -> Self {
+        match err {
+            PadesError::InvalidPdf(_) | PadesError::EncryptedPdf => {
+                DocumentSigningError::InvalidDocument(err.to_string())
+            }
+            other => DocumentSigningError::InvalidSignedDocument(other.to_string()),
+        }
+    }
+}
+```
+
+`pdf::prepare(..)?` inside a function returning `DocumentSigningError` just
+works, and the input/result split of spec §10 lives in one place. The `|`
+pattern matches either variant; `other` binds everything else.
+
+### `zip` and collecting into `Result`
+`pending.into_iter().zip(signatures)` walks two vectors in lockstep (it stops
+at the shorter one, which is why the length is checked first). The closure
+returns `Result<SignedDocument, _>`, and `.collect::<Result<Vec<_>, _>>()`
+stops at the first `Err` — that is how one bad signature fails the whole
+batch with no explicit loop.
+
+### Injecting the clock
+`sign_documents` receives `signing_time: SystemTime` instead of calling
+`SystemTime::now()`. Tests pass `fixed_time()`, so
+`output_is_deterministic_for_a_fixed_time` can compare two signed PDFs byte
+for byte (PKCS#1 v1.5 has no randomness). It is a `fn`, not a `const`:
+`UNIX_EPOCH + Duration` is not a `const fn`.
+
+### Borrowing through a recursive walk
+`verify_integrity` finds the last signature field with
+`fn collect_signature<'a>(doc: &'a Document, .., found: &mut Option<&'a Dictionary>)`:
+the dictionary it stores borrows from `doc`, and the `'a` tells the compiler
+that `found` can't outlive the document. A depth limit alone does not stop
+hostile `/Kids`: a field listing the same child twice at every level makes the
+walk exponential while staying shallow. So the walk also keeps a
+`HashSet<ObjectId>` of the references it has entered and skips repeats; each
+field is then visited at most once, and the depth limit only bounds recursion.
+
+## Bird ID — Task 7 — `BirdIdConfig`
+
+### `impl Into<String>` in constructors
+`BirdIdConfig::new(api_base_url: impl Into<String>, ..)` accepts a `&str`
+literal, a `String`, or anything else convertible, and calls `.into()` once
+inside. Callers write `BirdIdConfig::new(BIRDID_DEFAULT_BASE_URL, .., "cid", ..)`
+without sprinkling `.to_string()`; a caller that already owns a `String`
+moves it in without a copy.
+
+### Closures capturing the environment
+`from_lookup` builds two small helpers out of closures:
+
+```rust
+let optional = |name: &str| get(name).filter(|v| !v.is_empty());
+let required = |name: &str| {
+    optional(name).ok_or_else(|| SigningError::ConfigError(format!("{name} não definida")))
+};
+```
+
+`optional` *captures* `get` (borrowed), and `required` captures `optional`.
+No struct, no extra parameters — the closures carry their context with them.
+`from_env` is then a one-liner, `Self::from_lookup(|name| std::env::var(name).ok())`,
+and the tests pass `|name| vars.get(name).map(|v| v.to_string())` over a
+`HashMap`. That is dependency injection with a closure: the tests never touch
+the process environment (which is global and shared between parallel tests).
+
+### Why a partial configuration is an error
+The two URLs travel together: `match (optional("BIRDID_BASE_URL"), optional("BIRDID_PORTAL_URL"))`
+has four arms — `(None, None)` means production, `(Some, Some)` means
+homologation, and the two mixed arms return a `ConfigError` naming the
+missing variable. Silently filling the gap with the production default would
+mix a homologation API with the production portal: a wrong setup that looks
+like it works. Matching on a tuple makes all four cases visible and the
+compiler checks none is forgotten.
+
+### A manual `Debug` to hide the secret
+`#[derive(Debug)]` would print `client_secret`, and configs end up in logs.
+`impl fmt::Debug for BirdIdConfig` uses `f.debug_struct("BirdIdConfig")`
+with `.field("client_secret", &"***")`, keeping the usual `{:?}` shape
+without the secret.
+
+## Bird ID — Task 8 — `BirdIdClient` (discovery and authorization)
+
+### `#[serde(default)]` instead of `Option<T>`
+`OAuthStartResponse` marks `challenge`, `can_notify`, `notified` and
+`auth_ttl` with `#[serde(default)]`: when the key is missing the field gets
+`Default::default()` (`""`, `false`, `0`) instead of failing. Use it when
+"absent" and "the neutral value" mean the same thing — "no `can_notify`" is
+"cannot notify". Use `Option<T>` when absence must stay visible, as with the
+holder fields below. Unknown keys (`ws_token`, `client_name`, the misspelled
+`envionment`) are ignored by default, so no field is needed for them.
+
+### Why not `#[serde(alias)]` for the holder's CPF
+The portal sends `username`; the API's token endpoint sends
+`authorized_identification`. `#[serde(alias = "authorized_identification")]`
+would accept either — but a response carrying *both* fails with
+"duplicate field". So `OAuthTokenResponse` has two `Option<String>` fields
+and an accessor that coalesces them:
+
+```rust
+pub fn holder(&self) -> Option<&str> {
+    [&self.username, &self.authorized_identification]
+        .into_iter()
+        .filter_map(|field| field.as_deref())
+        .find(|value| !value.is_empty())
+}
+```
+
+`as_deref` turns `&Option<String>` into `Option<&str>` without cloning;
+returning `Option<&str>` borrows from `self`.
+
+### A generic `send<T: DeserializeOwned>`
+All four calls share one `send` that maps transport failures, HTTP error
+statuses and bad JSON. It is generic over the response type: `T:
+DeserializeOwned` is a *trait bound* — "any type serde can build from owned
+data". The caller picks `T` by the annotation on the result
+(`let found: UserDiscoveryResponse = self.send(req, "user-discovery").await?;`)
+or explicitly with turbofish (`send::<serde_json::Value>(..)`). The compiler
+generates one copy of `send` per `T` (monomorphization).
+
+### `&'static str` for the step name
+`step: &'static str` accepts only string literals (or other data living for
+the whole program). The step travels inside `Rejection` and into logs, so it
+must not borrow from anything temporary; and it can be compared with
+`matches!(step, "certificate-discovery" | "signature")` at no cost.
+
+### No `Debug` on a type that carries a token
+`OAuthTokenResponse` deliberately does not derive `Debug`: `{:?}` on it would
+print the access token. Without the impl, any attempt to log it with `{:?}`
+fails at compile time — the type system enforces the "never log tokens" rule.
+
+## Bird ID — Task 9 — `BirdIdClient` (certificate and hash signature)
+
+### Hex-encoding bytes with an iterator
+`encode_hash` turns the 32-byte SHA-256 into 64 lowercase hex characters:
+
+```rust
+pub(crate) fn encode_hash(hash: &[u8; 32]) -> String {
+    hash.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+```
+
+`iter()` yields `&u8`; `map` turns each into a two-character `String`
+(`02` = pad to width 2 with zeros, `x` = lowercase hex); `collect()` builds
+the result. `collect` is generic over the target collection — the return type
+`String` tells it to concatenate, because `String` implements
+`FromIterator<String>`. The same call could build a `Vec<String>` instead.
+`&[u8; 32]` (a fixed-size array) rather than `&[u8]` makes "a SHA-256 has
+exactly 32 bytes" a compile-time fact.
+
+### Borrowing structs for `Serialize`, and what `'a` promises
+`HashToSign<'a>` and the private `SignatureRequest<'a>` hold `&'a str` and
+`&'a [u8; 32]` instead of owned `String`s. The request body is built from the
+caller's data and serialized immediately, so nothing needs to be copied. The
+lifetime `'a` is the compiler's guarantee that the struct never outlives the
+data it borrows: a `HashToSign` built from a local `String` cannot escape the
+function that owns that string. In a method signature,
+`hashes: &[HashToSign<'_>]` says "some lifetime, I don't need to name it".
+Fields that must be computed (`hash: String`, the hex text) are owned, and
+constants use `&'static str`.
+
+### A manual `Debug` that hides personal data
+The certificate alias looks like `NAME:CPF-2` and the PEM subject carries the
+CPF too. `#[derive(Debug)]` would print both, so `DiscoveredCertificate` gets
+an `impl fmt::Debug` that shows only the lengths and ends with
+`finish_non_exhaustive()` (rendered as `..`, signalling hidden fields). It
+still has `Debug` — so it can sit inside other `Debug` types and `{:?}`
+in tests — but `{:?}` can no longer leak the CPF. Compare with
+`OAuthTokenResponse` (Task 8), which has no `Debug` at all: there the compiler
+refuses every attempt to print it.
+
+### `#[serde(default)]` on a `Vec`
+`{"status":"N"}` has no `certificates` key. `#[serde(default)]` on
+`certificates: Vec<DiscoveredCertificate>` fills it with `Vec::default()`
+(empty), so "no certificates" is `Ok(vec![])` rather than a parse error.
+
+## Bird ID — Task 10 — `BirdIdSigner` (authorization)
+
+### An enum with data as the result of interpretation
+`BirdIdCallback::outcome` turns an untrusted body into a closed set of cases:
+
+```rust
+pub enum BirdIdOutcome {
+    Approved { short_token: String, token: String },
+    Invalid(&'static str),
+}
+```
+
+Each variant carries exactly what the next step needs: `Approved` holds the
+two strings to correlate and exchange, `Invalid` a fixed reason. The caller
+`match`es and the compiler checks that every case is handled. Because the
+enum is `#[non_exhaustive]`, callers outside the crate must add a `_ =>` arm,
+so a future variant (say, `Denied`) is not a breaking change.
+`Invalid(&'static str)` — not `String` — means the reason is always one of the
+literals in the source, never text copied from the request.
+
+### `let ... else` for early returns
+```rust
+let Some(short_token) = non_empty(self.short_token) else {
+    return BirdIdOutcome::Invalid("missing short_token");
+};
+```
+
+If the pattern matches, `short_token` is bound for the rest of the function;
+otherwise the `else` block runs, and it must diverge (`return`, `panic!`,
+`continue`...). It keeps the happy path flat instead of nesting `match`es.
+`jwt_claims` uses the same idea with a tuple pattern to demand *exactly*
+three parts:
+
+```rust
+let (Some(_header), Some(payload), Some(_signature), None) =
+    (parts.next(), parts.next(), parts.next(), parts.next())
+else {
+    return None;
+};
+```
+
+### Base64 URL-safe without padding
+A JWT is `base64url(header).base64url(payload).base64url(signature)`. The
+URL-safe alphabet uses `-` and `_` instead of `+` and `/`, and JWTs drop the
+trailing `=`. The `base64` crate makes that an explicit engine:
+`URL_SAFE_NO_PAD.decode(...)`. The `?` after `.ok()` turns a decoding error
+into an early `None` from a function returning `Option`.
+
+### Digits only: `chars().filter(char::is_ascii_digit)`
+```rust
+fn digits(s: &str) -> String {
+    s.chars().filter(char::is_ascii_digit).collect()
+}
+```
+
+`char::is_ascii_digit` has signature `fn(&char) -> bool`, exactly what
+`filter` passes (a reference to each item), so the method can be named
+directly instead of writing `|c| c.is_ascii_digit()`. `"123.456.789-09"` and
+`"12345678909"` both become `"12345678909"`. An empty result is rejected
+explicitly: two strings with no digits would otherwise compare equal.
+
+### Why the callback proves nothing by itself
+The callback URL is public and the JWT is HS256 signed with a secret only
+Bird ID has, so `outcome()` decodes the payload **without** checking the
+signature. `Approved` only means "well-formed and coherent". The real proof is
+`exchange`: only Bird ID accepts a genuine JWT on `oauth/token` (a forged one
+gets 401 → `Unauthorized`), and the CPF it returns must match the one we
+started with (`HolderMismatch` otherwise, including when no CPF comes back).
+
+## Bird ID — Task 11 — `BirdIdSigner` as `DocumentSigningPort` + dispatcher
+
+### A struct that borrows: `BirdIdHashSigner<'a>`
+```rust
+struct BirdIdHashSigner<'a> {
+    client: &'a BirdIdClient,
+    token: &'a str,
+    alias: &'a str,
+    modulus_len: usize,
+}
+```
+
+`pades::sign_documents` needs "something that signs hashes" (`&dyn
+RawHashSigner`). The Bird ID one only lives for the duration of one
+`sign_documents` call, so instead of cloning the HTTP client, the access token
+and the alias into an owned struct, it **borrows** them. The lifetime `'a`
+says "this struct cannot outlive the things it points to": the compiler
+refuses any code that would keep a `BirdIdHashSigner` after
+`access_token` or the chosen `alias` are gone (for instance, storing it in a
+field of `BirdIdSigner` or returning it). In the `impl` we write
+`impl RawHashSigner for BirdIdHashSigner<'_>`: `'_` means "any lifetime, I
+don't need to name it".
+
+### Choosing the certificate with iterator adapters and `max_by_key`
+```rust
+let chosen = readable
+    .filter(|(_, _, certificate)| certificate.is_valid_at(now) && certificate.has_rsa_key())
+    .max_by_key(|(_, _, certificate)| certificate.not_after());
+```
+
+`readable` is itself a lazy iterator (`enumerate` + `filter_map` that parses
+each PEM and drops the unreadable ones). `max_by_key` consumes it and returns
+`Option<item>`: `None` when nothing passed the filter, which becomes the
+`ProviderError("Nenhum certificado válido encontrado no Bird ID")`. This is
+the critical rule: Bird ID signs with an **expired** certificate without
+complaining, so we never send it an alias we did not check ourselves.
+`SystemTime` implements `Ord`, so `not_after()` works as a key directly.
+
+### Matching by `id`, not by position
+```rust
+let mut by_id: HashMap<String, String> =
+    signatures.into_iter().map(|s| (s.id, s.raw_signature)).collect();
+requests.iter().map(|r| {
+    let raw = by_id.remove(&r.id).ok_or_else(|| /* ProviderError */)?;
+    decode_raw_signature(&r.id, &raw, self.modulus_len)
+}).collect()
+```
+
+`collect()` builds a `HashMap` from `(key, value)` pairs. Walking the
+**requests** (not the response) gives back the signatures in request order,
+whatever order Bird ID used. `remove` hands over the owned `String` (no
+clone). The final `collect()` into `Result<Vec<_>, _>` stops at the first
+`Err`: a missing id means no PDF at all is returned.
+
+### `impl wiremock::Respond`: a mock that computes its answer
+```rust
+impl Respond for SigningBird {
+    fn respond(&self, request: &Request) -> ResponseTemplate { ... }
+}
+```
+
+A `ResponseTemplate` is a fixed answer; a type that implements `Respond` can
+look at the request first. The test double reads the JSON body, decodes each
+hex hash and **really signs it** with the test key, so the whole chain
+(discovery → selection → PAdES → `/signature` → verification) runs for real.
+Flags (`reversed`, `wrapped`, `drop_last`, `zeros`, `strip_leading_zeros`)
+plus `..Default::default()` (struct update syntax) build each variant.
+
+### Converting errors at the boundary
+```rust
+fn to_doc_err(err: SigningError) -> DocumentSigningError {
+    match err {
+        SigningError::Unauthorized(r) => DocumentSigningError::AuthenticationError(r),
+        SigningError::InsufficientCredits(r) => DocumentSigningError::InsufficientCredits(r),
+        SigningError::NetworkError => DocumentSigningError::NetworkError(err.to_string()),
+        SigningError::Rejected(r) => DocumentSigningError::Rejected(r),
+        other => DocumentSigningError::ProviderError(other.to_string()),
+    }
+}
+```
+
+The client speaks `SigningError`; the port speaks `DocumentSigningError`.
+Each arm **moves** the `Rejection` from one enum to the other (no copy). In the
+`NetworkError` arm `err` is still usable because a unit-variant pattern binds
+nothing. `.map_err(to_doc_err)?` applies it at every call site.
+
+### Left-padding a short RSA signature
+An RSA signature is an integer; serialized, it must have exactly the modulus
+length (256 bytes for RSA-2048). About 1 in 256 signatures starts with `0x00`,
+and a provider may drop it. `decode_raw_signature` puts the zeros back
+(`vec![0; missing]` + `append`); a longer signature is left as is and the
+verification in `assemble` refuses it.
+
+## Bird ID — Task 14 — The live example (`examples/birdid_live.rs`)
+
+### Cargo examples
+A file in `crates/assinador/examples/` is a small program that uses the crate
+**as an outside user would**: it only sees the public API (`use assinador::...`),
+and it may use the crate's normal dependencies *and* its dev-dependencies
+(`tokio`, `tracing-subscriber`). Run it with
+`cargo run -p assinador --example birdid_live -- <args>`; everything after `--`
+goes to the program. `cargo test` and `cargo clippy --all-targets` compile it, so
+it cannot silently rot, but it never runs in CI (it needs the real Bird ID).
+
+Because the example is outside the crate, `#[non_exhaustive]` applies to it:
+`match callback.outcome()` needs a final `_ =>` arm even though today
+`BirdIdOutcome` has only two variants.
+
+### `#[tokio::main]` and `ExitCode`
+```rust
+#[tokio::main]
+async fn main() -> ExitCode {
+    match run().await {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(message) => { eprintln!("erro: {message}"); ExitCode::FAILURE }
+    }
+}
+```
+`main` cannot be `async` by itself: something has to drive the futures. The
+`#[tokio::main]` macro rewrites it into a plain `fn main` that builds a Tokio
+runtime and calls `block_on` on the body. Keeping the logic in
+`async fn run() -> Result<(), String>` lets every step use `?`, and `main` only
+decides the exit code.
+
+### A minimal HTTP server with `tokio::net::TcpListener`
+```rust
+let listener = TcpListener::bind(("127.0.0.1", args.port)).await?;
+let (mut stream, peer) = listener.accept().await?;
+let n = stream.read(&mut chunk).await?;          // AsyncReadExt
+stream.write_all(response.as_bytes()).await;     // AsyncWriteExt
+```
+`bind` opens the port, `accept` waits for the next connection and hands back a
+`TcpStream`. `read`/`write_all` come from the `AsyncReadExt`/`AsyncWriteExt`
+extension traits, which must be imported (`use tokio::io::{...}`) for the
+methods to exist. The example reads until the blank line (`\r\n\r\n`), takes
+`Content-Length` from the headers, reads that many body bytes and answers with
+a fixed `HTTP/1.1 200 OK` + `Connection: close`. That is enough for one webhook;
+a real service uses axum (as `assinador-server` does). The listener is bound
+**before** `begin_authorization`, so a fast callback cannot arrive at a closed
+port.
+
+### Timeouts around futures
+```rust
+let token = timeout(wait, wait_for_callback(&listener, &path, &auth.short_token))
+    .await
+    .map_err(|_| "tempo esgotado ...".to_string())??;
+```
+`tokio::time::timeout` wraps any future and returns `Result<T, Elapsed>`. Here
+`T` is itself a `Result<String, String>`, hence the double `??`: the first `?`
+handles the timeout, the second the error from `wait_for_callback`. The same
+trick (`timeout(READ_TIMEOUT, read_request(..))`) keeps one slow connection
+from blocking the accept loop.
+
+### Match guards
+```rust
+match callback.outcome() {
+    BirdIdOutcome::Approved { short_token: received, token } if received == short_token => return Ok(token),
+    BirdIdOutcome::Approved { .. } => eprintln!("callback ignorado: é de outra autorização"),
+    BirdIdOutcome::Invalid(reason) => eprintln!("callback ignorado: {reason}"),
+    _ => eprintln!("callback ignorado"),
+}
+```
+`if` after a pattern is a *guard*: the arm only matches when the condition is
+true; otherwise matching continues with the next arm. `short_token: received`
+renames the field while destructuring, because `short_token` is already the
+name of the function parameter.
+
+### External checks (`scripts/check_pades.sh`)
+Not Rust, but part of the safety net: `pdfsig` (poppler) validates the ETSI
+sample, and since it does not know `/SubFilter /PBAD.PAdES`, the ICP-Brasil
+sample is checked with `openssl cms -verify` on the CMS and the bytes covered by
+`/ByteRange` (extracted by `scripts/extract_cms.py`). Note that `cargo test`
+runs integration tests with the **crate** directory as the working directory,
+so `PADES_SAMPLES_DIR` must be an absolute path to land in the workspace
+`target/`.
+
+## Bird ID — Task 15 — Release 0.4.0: versioning, MSRV and the live result
+
+### The live result (2026-11-29, production)
+The library path was tested end to end with a real Bird ID e-CPF A3 (cloud)
+certificate, using the `birdid_live` example (no server): QR scanned → callback
+through ngrok → `exchange` (token for 604800 s) → `certificate-discovery`
+returned both certificates of the account and the selection **picked the valid
+one and skipped the expired one** → signed in 3.0 s → `verify_integrity` OK →
+`qpdf --check` OK, `openssl cms -verify` OK → **validar.iti.gov.br: "Assinatura
+aprovada", "Assinatura Eletrônica Qualificada"** (MP 2.200-2/01, Lei 14.063/20).
+So the PAdES built locally by the `pades` module, with `/SubFilter
+/PBAD.PAdES`, is accepted by the official validator (spec risk R4 closed).
+
+### Semver before 1.0 and `#[non_exhaustive]`
+Cargo treats `0.x` versions specially: `0.3 → 0.4` is a *breaking* bump
+(`assinador = "0.3"` will not pick up 0.4.0), while `0.4.0 → 0.4.1` is
+compatible. We bumped the minor because the MSRV went up and the public enums
+gained variants. Adding a variant is normally breaking (an exhaustive `match`
+stops compiling), but `SigningError` and `DocumentSigningError` were already
+`#[non_exhaustive]`:
+```rust
+#[non_exhaustive]
+pub enum SigningError { /* ..., */ HolderMismatch, InsufficientCredits(Rejection) }
+```
+Outside the crate, the compiler forces every `match` on them to have a `_ =>`
+arm, so code written against 0.3 keeps compiling against 0.4. Inside the crate
+the attribute has no effect (the crate itself can still match exhaustively).
+
+### `rust-version` (MSRV) and pinning a transitive dependency
+`rust-version = "1.88"` in `Cargo.toml` is a promise: the crate compiles with
+Rust 1.88 or newer (the CI `msrv` job checks it). But dependencies have their
+own `rust-version`, and `aes 0.9.3+` (pulled in by `lopdf`) declares 1.89. Our
+`Cargo.lock` pins it:
+```bash
+cargo update -p aes --precise 0.9.2   # rust-version 1.85
+```
+`Cargo.lock` is not published with a library, so downstream users on exactly
+1.88 must pin it too, or set `[resolver] incompatible-rust-versions =
+"fallback"` in `.cargo/config.toml` (Cargo then prefers versions whose
+`rust-version` fits the toolchain). That is why the release avoids a broad
+`cargo update`: it would silently undo the pin.
+
+### Bumping the version only changes the lockfile entry
+Changing `version = "0.4.0"` in `crates/assinador/Cargo.toml` updates the
+crate's own entry in `Cargo.lock` the next time Cargo resolves (any `cargo
+build`/`metadata`), without touching the other entries. The server depends on
+the library by `path = "../assinador"` with no version requirement, so it needs
+no change. No git tag and no `cargo publish` were done: releasing is a separate
+decision.

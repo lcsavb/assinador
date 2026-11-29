@@ -1,0 +1,1 @@
+Chaves e certificados autoassinados gerados só para os testes (`test-signer.*`, `test-expired.cert.pem`): não pertencem a ninguém, não são ICP-Brasil e não têm valor algum; o CPF `12345678909` é fictício.

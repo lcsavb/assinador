@@ -23,12 +23,26 @@ jobs:
       # O que vai para o crates.io: empacota e compila o pacote isolado.
       - run: cargo package -p assinador
 
+  # Amostras PAdES conferidas fora do Rust: pdfsig (perfil ETSI) e openssl cms
+  # (perfil ICP-Brasil, que o pdfsig não reconhece). Job à parte para o `test`
+  # não depender do apt.
+  pades-external:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: sudo apt-get update && sudo apt-get install -y poppler-utils qpdf
+      # Caminho absoluto: o cargo roda o teste no diretório do crate.
+      - run: PADES_SAMPLES_DIR="$PWD/target/pades-samples" cargo test -p assinador --test pades_samples
+      - run: scripts/check_pades.sh target/pades-samples
+
   # O `rust-version` declarado no crate tem de compilar.
   msrv:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@1.86
+      - uses: dtolnay/rust-toolchain@1.88
       - uses: Swatinem/rust-cache@v2
       - run: cargo check -p assinador
 
