@@ -4,6 +4,7 @@
 //! casca que lê o ambiente e sobe o servidor.
 
 pub mod app;
+pub mod birdid_pending;
 pub mod error;
 pub mod handlers;
 pub mod pending;

@@ -1388,3 +1388,24 @@ build`/`metadata`), without touching the other entries. The server depends on
 the library by `path = "../assinador"` with no version requirement, so it needs
 no change. No git tag and no `cargo publish` were done: releasing is a separate
 decision.
+
+### A second store instead of a generic one (`birdid_pending.rs`)
+The Bird ID server needs the same "pending → result → consumed once" store as
+SafeWeb, plus a per-entry context (the holder's CPF, needed when the callback
+exchanges the JWT). Making `pending::PendingStore` generic would have touched
+SafeWeb code that must stay byte-for-byte identical, so Bird ID got its own
+`BirdIdPendingStore` and reuses the SafeWeb pieces only by import:
+```rust
+pub use crate::pending::StoreFull;        // re-export: callers see one error type
+use crate::pending::{MAX_PENDING, PENDING_TTL};
+```
+Two details worth noticing:
+- `BirdIdApproval` (holds the access token) deliberately has **no `Debug`**,
+  so `{:?}` cannot leak it into a log; consequently the tests compare with
+  `assert!(a == b)` instead of `assert_eq!`, which needs `Debug` to print the
+  values on failure. `BirdIdPendingKind` (data-free) does derive `Debug`, and
+  `kind()` lets a handler inspect the state without touching the secret.
+- A pattern can bind and test at the same time:
+  `Some(Entry { status: slot @ BirdIdPendingStatus::Pending, cpf, .. })` matches
+  only pending entries, while giving `&mut` access to both the status slot and
+  the CPF (cleared once the result is in).
