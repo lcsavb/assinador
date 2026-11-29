@@ -63,50 +63,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "assinador"
-version = "0.4.0"
-dependencies = [
- "async-trait",
- "base64 0.22.1",
- "cms",
- "const-oid 0.9.6",
- "der",
- "lopdf",
- "rand 0.8.6",
- "reqwest",
- "rsa",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "spki",
- "thiserror",
- "tokio",
- "tracing",
- "tracing-subscriber",
- "wiremock",
- "x509-cert",
-]
-
-[[package]]
-name = "assinador-server"
-version = "0.4.1"
-dependencies = [
- "assinador",
- "axum",
- "base64 0.22.1",
- "lopdf",
- "reqwest",
- "rsa",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "tokio",
- "tracing",
- "tracing-subscriber",
- "wiremock",
-]
-
-[[package]]
 name = "async-trait"
 version = "0.1.89"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2286,6 +2242,50 @@ dependencies = [
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "themis-icp"
+version = "0.5.0"
+dependencies = [
+ "async-trait",
+ "base64 0.22.1",
+ "cms",
+ "const-oid 0.9.6",
+ "der",
+ "lopdf",
+ "rand 0.8.6",
+ "reqwest",
+ "rsa",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "spki",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "wiremock",
+ "x509-cert",
+]
+
+[[package]]
+name = "themis-icp-server"
+version = "0.5.0"
+dependencies = [
+ "axum",
+ "base64 0.22.1",
+ "lopdf",
+ "reqwest",
+ "rsa",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "themis-icp",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "wiremock",
 ]
 
 [[package]]

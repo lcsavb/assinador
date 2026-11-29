@@ -135,7 +135,7 @@ pub(crate) mod tests {
                 .with_ansi(false)
                 .with_writer(|| ThreadBuf)
                 .finish()
-                .with(Targets::new().with_target("assinador", tracing::Level::TRACE));
+                .with(Targets::new().with_target("themis_icp", tracing::Level::TRACE));
             tracing::subscriber::set_global_default(subscriber).unwrap();
         });
         CAPTURE.with(|c| *c.borrow_mut() = Some(Vec::new()));

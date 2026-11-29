@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/assinador", "crates/assinador-server"]
+members = ["crates/themis-icp", "crates/themis-icp-server"]
 
 [workspace.package]
 edition = "2021"
@@ -15,7 +15,7 @@ tracing = "0.1"
 base64 = "0.22"
 sha2 = "0.10"
 rand = "0.8"
-# Sem as features padrão: o TLS é escolhido pelas features do crate `assinador`.
+# Sem as features padrão: o TLS é escolhido pelas features do crate `themis-icp`.
 reqwest = { version = "0.13", default-features = false, features = ["json", "form", "query"] }
 tokio = { version = "1", features = ["full"] }
 wiremock = "0.6"

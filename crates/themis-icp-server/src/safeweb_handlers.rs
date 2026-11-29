@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use assinador::{generate_code_verifier, CaCallback, CaOutcome, SafeWebSigner};
+use themis_icp::{generate_code_verifier, CaCallback, CaOutcome, SafeWebSigner};
 use axum::extract::{Query, State};
 use axum::http::StatusCode;
 use axum::Json;

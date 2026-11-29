@@ -1,5 +1,5 @@
-use assinador::{VidaasConfig, VidaasSigner};
-use assinador_server::app::{router, AppState};
+use themis_icp::{VidaasConfig, VidaasSigner};
+use themis_icp_server::app::{router, AppState};
 use base64::Engine;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};

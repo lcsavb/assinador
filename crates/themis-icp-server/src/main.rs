@@ -1,9 +1,22 @@
 //! Microserviço HTTP que expõe a assinatura VIDaaS, SafeWeb e Bird ID.
 
-use assinador::{
+use themis_icp::{
     BirdIdConfig, BirdIdSigner, SafeWebConfig, SafeWebSigner, SigningError, VidaasConfig, VidaasSigner,
 };
-use assinador_server::app::{check_birdid_api_token, router, AppState};
+use themis_icp_server::app::{
+    check_birdid_api_token, env_with_fallback, router, AppState, API_TOKEN_VAR, BIND_VAR,
+    LEGACY_API_TOKEN_VAR, LEGACY_BIND_VAR,
+};
+
+/// Lê uma variável com fallback para o nome antigo; avisa (uma vez, aqui na
+/// inicialização) quando só o nome antigo está definido.
+fn env_var(name: &str, legacy: &str) -> Option<String> {
+    let (value, from) = env_with_fallback(name, legacy, |v| std::env::var(v).ok())?;
+    if from == legacy {
+        tracing::warn!("{legacy} está descontinuada; use {name}");
+    }
+    Some(value)
+}
 
 /// Lê a configuração de um provedor. Ausente (nenhuma variável definida) vira
 /// `None`; configuração parcial é erro, para não desligar o provedor em silêncio.
@@ -49,7 +62,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     e/ou BIRDID_CLIENT_ID/BIRDID_CLIENT_SECRET/BIRDID_CALLBACK_URL"
             .into());
     }
-    let api_token = std::env::var("ASSINADOR_API_TOKEN").ok().filter(|t| !t.is_empty());
+    let api_token = env_var(API_TOKEN_VAR, LEGACY_API_TOKEN_VAR);
     check_birdid_api_token(birdid.is_some(), api_token.as_deref())?;
     tracing::info!(
         vidaas = vidaas.is_some(),
@@ -65,9 +78,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     state.api_token = api_token;
 
-    let addr = std::env::var("ASSINADOR_BIND").unwrap_or_else(|_| "0.0.0.0:8080".to_string());
+    let addr = env_var(BIND_VAR, LEGACY_BIND_VAR).unwrap_or_else(|| "0.0.0.0:8080".to_string());
     let listener = tokio::net::TcpListener::bind(&addr).await?;
-    tracing::info!("assinador-server ouvindo em {addr}");
+    tracing::info!("themis-icp-server ouvindo em {addr}");
     axum::serve(listener, router(state)).await?;
     Ok(())
 }

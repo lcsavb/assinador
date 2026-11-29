@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use assinador::{BirdIdSigner, SafeWebSigner, VidaasSigner};
+use themis_icp::{BirdIdSigner, SafeWebSigner, VidaasSigner};
 use axum::extract::{DefaultBodyLimit, Request, State};
 use axum::middleware::{self, Next};
 use axum::response::Response;
@@ -66,9 +66,33 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
-/// Bird ID exige `ASSINADOR_API_TOKEN`: o `state` do Bird ID é o
-/// `short_token`, que aparece no QR code; sem o token de API, qualquer um que
-/// visse o QR poderia chamar `/v1/birdid/auth/exchange` e levar o access
+/// Variável do token de API.
+pub const API_TOKEN_VAR: &str = "THEMIS_API_TOKEN";
+/// Nome antigo (de quando o projeto se chamava `assinador`), aceito como
+/// alternativa enquanto as implantações migram.
+pub const LEGACY_API_TOKEN_VAR: &str = "ASSINADOR_API_TOKEN";
+/// Variável do endereço de escuta.
+pub const BIND_VAR: &str = "THEMIS_BIND";
+/// Nome antigo de [`BIND_VAR`], aceito como alternativa.
+pub const LEGACY_BIND_VAR: &str = "ASSINADOR_BIND";
+
+/// Lê `name`; se ausente ou vazia, tenta `legacy`. Devolve o valor e o nome
+/// da variável de onde ele veio (para o aviso de descontinuação). Valor vazio
+/// conta como ausente. `get` é a fonte (em produção, `std::env::var`), para o
+/// teste não depender do ambiente do processo.
+pub fn env_with_fallback<'a>(
+    name: &'a str,
+    legacy: &'a str,
+    get: impl Fn(&str) -> Option<String>,
+) -> Option<(String, &'a str)> {
+    [name, legacy]
+        .into_iter()
+        .find_map(|var| get(var).filter(|v| !v.is_empty()).map(|v| (v, var)))
+}
+
+/// Bird ID exige `THEMIS_API_TOKEN` (ou o antigo `ASSINADOR_API_TOKEN`): o
+/// `state` do Bird ID é o `short_token`, que aparece no QR code; sem o token
+/// de API, qualquer um que visse o QR poderia chamar `/v1/birdid/auth/exchange` e levar o access
 /// token. VIDaaS e SafeWeb não passam por esta checagem.
 pub fn check_birdid_api_token(
     birdid_configured: bool,
@@ -76,7 +100,8 @@ pub fn check_birdid_api_token(
 ) -> Result<(), String> {
     if birdid_configured && api_token.is_none_or(str::is_empty) {
         return Err(
-            "Bird ID configurado sem ASSINADOR_API_TOKEN: defina um token de API. \
+            "Bird ID configurado sem THEMIS_API_TOKEN: defina um token de API \
+             (o nome antigo ASSINADOR_API_TOKEN também é aceito). \
              O state do Bird ID é o short_token que aparece no QR code; sem o token, \
              qualquer pessoa que veja o QR poderia trocá-lo pelo access token em \
              /v1/birdid/auth/exchange"
@@ -123,12 +148,58 @@ pub fn router(state: AppState) -> Router {
 
 #[cfg(test)]
 mod tests {
-    use super::check_birdid_api_token;
+    use super::{
+        check_birdid_api_token, env_with_fallback, API_TOKEN_VAR, LEGACY_API_TOKEN_VAR,
+    };
+
+    fn env(pairs: &'static [(&'static str, &'static str)]) -> impl Fn(&str) -> Option<String> {
+        move |k| pairs.iter().find(|(n, _)| *n == k).map(|(_, v)| v.to_string())
+    }
+
+    #[test]
+    fn api_token_prefers_the_new_name() {
+        let got = env_with_fallback(
+            API_TOKEN_VAR,
+            LEGACY_API_TOKEN_VAR,
+            env(&[("THEMIS_API_TOKEN", "novo"), ("ASSINADOR_API_TOKEN", "velho")]),
+        );
+        assert_eq!(got, Some(("novo".to_string(), "THEMIS_API_TOKEN")));
+    }
+
+    #[test]
+    fn api_token_falls_back_to_the_legacy_name() {
+        let got = env_with_fallback(
+            API_TOKEN_VAR,
+            LEGACY_API_TOKEN_VAR,
+            env(&[("ASSINADOR_API_TOKEN", "velho")]),
+        );
+        assert_eq!(got, Some(("velho".to_string(), "ASSINADOR_API_TOKEN")));
+        // Novo definido mas vazio conta como ausente.
+        let got = env_with_fallback(
+            API_TOKEN_VAR,
+            LEGACY_API_TOKEN_VAR,
+            env(&[("THEMIS_API_TOKEN", ""), ("ASSINADOR_API_TOKEN", "velho")]),
+        );
+        assert_eq!(got, Some(("velho".to_string(), "ASSINADOR_API_TOKEN")));
+    }
+
+    #[test]
+    fn api_token_absent_or_empty_is_none() {
+        assert_eq!(env_with_fallback(API_TOKEN_VAR, LEGACY_API_TOKEN_VAR, env(&[])), None);
+        assert_eq!(
+            env_with_fallback(
+                API_TOKEN_VAR,
+                LEGACY_API_TOKEN_VAR,
+                env(&[("THEMIS_API_TOKEN", ""), ("ASSINADOR_API_TOKEN", "")]),
+            ),
+            None
+        );
+    }
 
     #[test]
     fn birdid_requires_an_api_token() {
         let err = check_birdid_api_token(true, None).unwrap_err();
-        assert!(err.contains("ASSINADOR_API_TOKEN"), "{err}");
+        assert!(err.contains("THEMIS_API_TOKEN"), "{err}");
         assert!(check_birdid_api_token(true, Some("")).is_err());
         assert!(check_birdid_api_token(true, Some("segredo")).is_ok());
     }

@@ -1,7 +1,7 @@
-//! Teste ao vivo do Bird ID, só com a biblioteca (sem o `assinador-server`).
+//! Teste ao vivo do Bird ID, só com a biblioteca (sem o `themis-icp-server`).
 //!
 //! ```text
-//! cargo run -p assinador --example birdid_live -- <CPF> \
+//! cargo run -p themis-icp --example birdid_live -- <CPF> \
 //!     [--pdf in.pdf] [--out signed-birdid.pdf] [--port 8089] [--timeout 300]
 //! ```
 //!
@@ -22,7 +22,7 @@ use std::path::PathBuf;
 use std::process::{Command, ExitCode, Stdio};
 use std::time::Duration;
 
-use assinador::{
+use themis_icp::{
     verify_integrity, BirdIdCallback, BirdIdConfig, BirdIdOutcome, BirdIdSigner,
     DocumentSigningError, DocumentSigningPort, SigningError, UnsignedDocument,
 };
@@ -41,7 +41,7 @@ const MAX_REQUEST_BYTES: usize = 64 * 1024;
 const READ_TIMEOUT: Duration = Duration::from_secs(10);
 
 const CREDITS_HINT: &str = "O titular precisa ter créditos de assinatura no Bird ID";
-const USAGE: &str = "uso: cargo run -p assinador --example birdid_live -- <CPF> \
+const USAGE: &str = "uso: cargo run -p themis-icp --example birdid_live -- <CPF> \
 [--pdf in.pdf] [--out signed-birdid.pdf] [--port 8089] [--timeout 300]";
 
 struct Args {

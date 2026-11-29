@@ -1,6 +1,6 @@
 //! Amostras PAdES para conferir em ferramentas externas (pdfsig, ITI, Adobe).
 //!
-//! `PADES_SAMPLES_DIR=/tmp/amostras cargo test -p assinador --test pades_samples`
+//! `PADES_SAMPLES_DIR=/tmp/amostras cargo test -p themis-icp --test pades_samples`
 //! grava `icp-brasil.pdf` e `etsi.pdf` nesse diretório. Sem a variável o teste
 //! não faz nada.
 //!
@@ -10,8 +10,8 @@
 use std::path::PathBuf;
 use std::time::SystemTime;
 
-use assinador::pades::sign_documents;
-use assinador::{
+use themis_icp::pades::sign_documents;
+use themis_icp::{
     verify_integrity, DocumentSigningError, HashRequest, PadesProfile, RawHashSigner,
     SignerCertificate, UnsignedDocument,
 };

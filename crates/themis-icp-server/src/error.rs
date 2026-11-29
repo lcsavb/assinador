@@ -1,6 +1,6 @@
 //! Mapeamento de erros da biblioteca para respostas HTTP JSON.
 
-use assinador::{DocumentSigningError, SigningError};
+use themis_icp::{DocumentSigningError, SigningError};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
