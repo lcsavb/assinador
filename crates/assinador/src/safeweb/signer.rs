@@ -139,7 +139,7 @@ impl SafeWebSigner {
 
 fn to_doc_err(err: SigningError) -> DocumentSigningError {
     match err {
-        SigningError::Unauthorized => DocumentSigningError::AuthenticationError(err.to_string()),
+        SigningError::Unauthorized(rejection) => DocumentSigningError::AuthenticationError(rejection),
         SigningError::NetworkError => DocumentSigningError::NetworkError(err.to_string()),
         SigningError::Rejected(rejection) => DocumentSigningError::Rejected(rejection),
         other => DocumentSigningError::ProviderError(other.to_string()),
@@ -174,12 +174,7 @@ mod tests {
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     fn signer_for(server: &MockServer) -> SafeWebSigner {
-        SafeWebSigner::new(SafeWebConfig {
-            base_url: server.uri(),
-            client_id: "cid".into(),
-            client_secret: "sec".into(),
-            callback_url: "https://app.example/cb".into(),
-        })
+        SafeWebSigner::new(SafeWebConfig::new(server.uri(), "cid", "sec", "https://app.example/cb"))
     }
 
     #[test]
@@ -255,19 +250,37 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn wrong_password_maps_to_unauthorized() {
-        let err = exchange_with_error_body(400, serde_json::json!({"message": "Verifique sua senha e tente novamente."})).await;
-        assert!(matches!(err, SigningError::Unauthorized), "{err:?}");
+    async fn wrong_password_keeps_the_rejection() {
+        let body = serde_json::json!({"message": "Verifique sua senha e tente novamente."});
+        let err = exchange_with_error_body(400, body.clone()).await;
+        let SigningError::WrongPassword(rejection) = &err else { panic!("{err:?}") };
+        assert_eq!((rejection.step, rejection.status), ("pwd_authorize", 400));
+        assert_eq!(rejection.body, body.to_string());
+        assert_eq!(err.to_string(), "Senha do certificado incorreta");
     }
 
     #[tokio::test]
-    async fn second_factor_message_maps_to_unauthorized() {
+    async fn wrong_password_wins_over_an_unauthorized_status() {
+        let err = exchange_with_error_body(401, serde_json::json!({"message": "Verifique sua senha e tente novamente."})).await;
+        assert!(matches!(err, SigningError::WrongPassword(_)), "{err:?}");
+    }
+
+    #[tokio::test]
+    async fn second_factor_message_is_a_wrong_password() {
         let err = exchange_with_error_body(
             400,
             serde_json::json!({"message": "Verifique o segundo fator de autenticação concatenado com a senha e tente novamente."}),
         )
         .await;
-        assert!(matches!(err, SigningError::Unauthorized), "{err:?}");
+        assert!(matches!(err, SigningError::WrongPassword(_)), "{err:?}");
+    }
+
+    #[tokio::test]
+    async fn refused_client_on_pwd_authorize_is_unauthorized_not_a_wrong_password() {
+        let err = exchange_with_error_body(401, serde_json::json!({"message": "client bloqueado"})).await;
+        let SigningError::Unauthorized(rejection) = &err else { panic!("{err:?}") };
+        assert_eq!((rejection.step, rejection.status), ("pwd_authorize", 401));
+        assert!(rejection.body.contains("client bloqueado"));
     }
 
     #[tokio::test]
@@ -391,15 +404,20 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn expired_token_maps_to_authentication_error() {
+    async fn expired_token_maps_to_authentication_error_with_the_body() {
         let server = MockServer::start().await;
         Mock::given(method("POST")).and(path("/pades-signature/start"))
-            .respond_with(ResponseTemplate::new(401))
+            .respond_with(ResponseTemplate::new(401).set_body_string(REJECTION_BODY))
             .mount(&server).await;
         let err = signer_for(&server)
             .sign_documents("old", vec![UnsignedDocument { id: "d1".into(), alias: "a".into(), pdf_bytes: b"%PDF".to_vec() }])
             .await
             .unwrap_err();
-        assert!(matches!(err, DocumentSigningError::AuthenticationError(_)));
+        let DocumentSigningError::AuthenticationError(rejection) = &err else { panic!("{err:?}") };
+        assert_eq!((rejection.step, rejection.status), ("pades-signature/start", 401));
+        assert_eq!(rejection.body, REJECTION_BODY);
+        for text in [err.to_string(), format!("{err:?}")] {
+            assert!(!text.contains("98765432100"), "{text}");
+        }
     }
 }

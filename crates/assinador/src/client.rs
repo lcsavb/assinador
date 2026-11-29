@@ -5,7 +5,7 @@
 //! é `Clone + Send + Sync`. Logs verbosos do rx foram enxugados.
 
 use crate::config::VidaasConfig;
-use crate::error::SigningError;
+use crate::error::{Rejection, SigningError};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone)]
@@ -109,13 +109,21 @@ impl VidaasClient {
             .await
             .map_err(|e| SigningError::network("client_token", e))?;
 
-        if !response.status().is_success() {
-            return Err(SigningError::Unauthorized);
+        let status = response.status();
+        if !status.is_success() {
+            let body = response.text().await.unwrap_or_default();
+            let rejection = Rejection::logged("client_token", status, body);
+            // 400/401/403: credenciais do cliente recusadas (RFC 6749 §5.2).
+            // O resto (ex.: 5xx) é falha do provedor, não de credencial.
+            return Err(match status.as_u16() {
+                400 | 401 | 403 => SigningError::Unauthorized(rejection),
+                _ => SigningError::Rejected(rejection),
+            });
         }
         let token: TokenResponse = response
             .json()
             .await
-            .map_err(|_| SigningError::BadRequest("Invalid token response format".to_string()))?;
+            .map_err(|_| SigningError::BadRequest("Resposta inválida da VIDaaS em client_token".to_string()))?;
         Ok(token.access_token)
     }
 
@@ -144,7 +152,7 @@ impl VidaasClient {
         let body: UserDiscoveryResponse = response
             .json()
             .await
-            .map_err(|_| SigningError::BadRequest("Invalid response format".to_string()))?;
+            .map_err(|_| SigningError::BadRequest("Resposta inválida da VIDaaS em user-discovery".to_string()))?;
         Ok(body.status == "Y")
     }
 
@@ -182,11 +190,11 @@ impl VidaasClient {
         let text = response
             .text()
             .await
-            .map_err(|_| SigningError::BadRequest("Failed to read response".to_string()))?;
+            .map_err(|_| SigningError::BadRequest("Resposta ilegível da VIDaaS em authorize".to_string()))?;
         text.strip_prefix("code=")
             .map(|c| c.to_string())
             .ok_or_else(|| {
-                SigningError::BadRequest("Invalid response format, expected 'code=...'".to_string())
+                SigningError::BadRequest("Resposta inválida da VIDaaS em authorize: esperava 'code=...'".to_string())
             })
     }
 
@@ -211,7 +219,7 @@ impl VidaasClient {
         match status {
             200 => {
                 let body = response.json().await.map_err(|_| {
-                    SigningError::BadRequest("Invalid response format".to_string())
+                    SigningError::BadRequest("Resposta inválida da VIDaaS em authentications".to_string())
                 })?;
                 Ok((body, status))
             }
@@ -270,7 +278,7 @@ impl VidaasClient {
         let token: TokenResponse = response
             .json()
             .await
-            .map_err(|_| SigningError::BadRequest("Invalid token response format".to_string()))?;
+            .map_err(|_| SigningError::BadRequest("Resposta inválida da VIDaaS em token".to_string()))?;
         Ok(TokenGrant {
             access_token: token.access_token,
             expires_in: token.expires_in,
@@ -288,7 +296,7 @@ impl VidaasClient {
     ) -> Result<SignatureResponse, SigningError> {
         if documents.is_empty() {
             return Err(SigningError::ValidationError(
-                "Cannot sign empty document list".to_string(),
+                "Nenhum documento para assinar".to_string(),
             ));
         }
 
@@ -310,7 +318,7 @@ impl VidaasClient {
 
         response.json().await.map_err(|e| {
             tracing::warn!(error = %e.without_url(), "vidaas signature response parse failed");
-            SigningError::BadRequest("Invalid signature response format".to_string())
+            SigningError::BadRequest("Resposta inválida da VIDaaS em signatures".to_string())
         })
     }
 }
@@ -323,11 +331,7 @@ mod tests {
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     fn config_for(server: &MockServer) -> VidaasConfig {
-        VidaasConfig {
-            base_url: server.uri(),
-            client_id: "cid".into(),
-            client_secret: "secret".into(),
-        }
+        VidaasConfig::new(server.uri(), "cid", "secret")
     }
 
     #[tokio::test]
@@ -527,6 +531,34 @@ mod tests {
                  &scope=signature_session&lifetime=3600&login_hint=12345678900"
             )
         );
+    }
+
+    async fn client_token_failing_with(status: u16) -> SigningError {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v0/oauth/client_token"))
+            .respond_with(ResponseTemplate::new(status).set_body_string(r#"{"error":"invalid_client 98765432100"}"#))
+            .mount(&server)
+            .await;
+        VidaasClient::new(config_for(&server)).discover_user("12345678900").await.unwrap_err()
+    }
+
+    #[tokio::test]
+    async fn refused_client_token_is_unauthorized_with_the_rejection() {
+        for status in [400, 401, 403] {
+            let err = client_token_failing_with(status).await;
+            let SigningError::Unauthorized(rejection) = &err else { panic!("{status}: {err:?}") };
+            assert_eq!((rejection.step, rejection.status), ("client_token", status));
+            assert!(rejection.body.contains("invalid_client"));
+            assert!(!format!("{err} {err:?}").contains("98765432100"));
+        }
+    }
+
+    #[tokio::test]
+    async fn client_token_outage_is_rejected_not_unauthorized() {
+        let err = client_token_failing_with(503).await;
+        let SigningError::Rejected(rejection) = &err else { panic!("{err:?}") };
+        assert_eq!((rejection.step, rejection.status), ("client_token", 503));
     }
 
     #[tokio::test]

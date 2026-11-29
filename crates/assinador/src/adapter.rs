@@ -45,7 +45,7 @@ impl VidaasSigningAdapter {
     ) -> Result<Vec<u8>, DocumentSigningError> {
         if signature.file_base64_signed.is_empty() {
             return Err(DocumentSigningError::InvalidSignedDocument(format!(
-                "VIDaaS did not return a signed {doc_type} PDF"
+                "A VIDaaS não devolveu o PDF assinado de '{doc_type}'"
             )));
         }
         let cleaned = signature.file_base64_signed.replace("\r\n", "").replace('\n', "");
@@ -53,12 +53,12 @@ impl VidaasSigningAdapter {
             .decode(&cleaned)
             .map_err(|e| {
                 DocumentSigningError::InvalidSignedDocument(format!(
-                    "Failed to decode signed {doc_type} PDF: {e}"
+                    "Falha ao decodificar o PDF assinado de '{doc_type}': {e}"
                 ))
             })?;
         if signed_bytes.len() < 4 || &signed_bytes[0..4] != b"%PDF" {
             return Err(DocumentSigningError::InvalidSignedDocument(format!(
-                "VIDaaS returned invalid {doc_type} PDF"
+                "A VIDaaS devolveu um PDF inválido para '{doc_type}'"
             )));
         }
         Ok(signed_bytes)
@@ -90,7 +90,7 @@ impl DocumentSigningPort for VidaasSigningAdapter {
 
         if response.signatures.len() != documents.len() {
             return Err(DocumentSigningError::ProviderError(format!(
-                "Expected {} signatures from VIDaaS, got {}",
+                "A VIDaaS devolveu {1} assinaturas para {0} documentos",
                 documents.len(),
                 response.signatures.len()
             )));
@@ -104,7 +104,7 @@ impl DocumentSigningPort for VidaasSigningAdapter {
                 .find(|s| &s.id == expected_id)
                 .ok_or_else(|| {
                     DocumentSigningError::ProviderError(format!(
-                        "VIDaaS response missing signature for document '{expected_id}'"
+                        "A VIDaaS não devolveu a assinatura do documento '{expected_id}'"
                     ))
                 })?;
             let signed_bytes = Self::decode_signed_pdf(signature, expected_id)?;

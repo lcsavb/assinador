@@ -15,7 +15,8 @@ pub struct ApiError {
 impl ApiError {
     pub fn from_signing(err: SigningError) -> Self {
         let (status, code) = match &err {
-            SigningError::Unauthorized => (StatusCode::UNAUTHORIZED, "unauthorized"),
+            SigningError::Unauthorized(_) => (StatusCode::UNAUTHORIZED, "unauthorized"),
+            SigningError::WrongPassword(_) => (StatusCode::UNAUTHORIZED, "wrong_password"),
             SigningError::NetworkError => (StatusCode::BAD_GATEWAY, "network_error"),
             SigningError::ConfigError(_) => (StatusCode::INTERNAL_SERVER_ERROR, "config_error"),
             SigningError::ValidationError(_) => (StatusCode::UNPROCESSABLE_ENTITY, "validation_error"),

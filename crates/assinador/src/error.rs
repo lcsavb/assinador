@@ -15,8 +15,15 @@ pub enum SigningError {
     BadRequest(String),
     #[error("{0}")]
     ValidationError(String),
+    /// Credencial recusada: as do cliente (VIDaaS `client_token` com 400, 401
+    /// ou 403) ou o token do titular (SafeWeb 401/403). A `Rejection` traz o
+    /// corpo para quem quiser registrá-lo mascarado.
     #[error("Não autorizado pelo provedor de assinatura")]
-    Unauthorized,
+    Unauthorized(Rejection),
+    /// SafeWeb `pwd_authorize`: senha do certificado, ou segundo fator
+    /// concatenado a ela, incorreta. O titular pode tentar de novo.
+    #[error("Senha do certificado incorreta")]
+    WrongPassword(Rejection),
     /// O provedor respondeu com um status HTTP de erro.
     #[error("{0}")]
     Rejected(Rejection),
@@ -28,6 +35,7 @@ pub enum SigningError {
 /// `Display` e do `Debug`: quem quiser registrá-lo lê `body` e o mascara.
 #[derive(Clone, Error)]
 #[error("Provedor de assinatura recusou {step} (HTTP {status})")]
+#[non_exhaustive]
 pub struct Rejection {
     /// Passo da API que falhou (ex.: `"token"`, `"pades-signature/start"`).
     pub step: &'static str,
@@ -45,6 +53,19 @@ impl fmt::Debug for Rejection {
     }
 }
 
+impl Rejection {
+    /// Monta uma recusa; útil nos testes de quem consome o crate.
+    pub fn new(step: &'static str, status: u16, body: impl Into<String>) -> Self {
+        Self { step, status, body: body.into() }
+    }
+
+    /// Status HTTP de erro. O log leva só passo, status e tamanho do corpo.
+    pub(crate) fn logged(step: &'static str, status: reqwest::StatusCode, body: String) -> Self {
+        tracing::warn!(step, status = status.as_u16(), body_len = body.len(), "signing provider rejected request");
+        Self::new(step, status.as_u16(), body)
+    }
+}
+
 impl SigningError {
     /// Falha de transporte. A URL sai do erro do `reqwest` porque a de
     /// `authorize` traz `login_hint=<CPF>` e o `client_id`.
@@ -53,10 +74,8 @@ impl SigningError {
         Self::NetworkError
     }
 
-    /// Status HTTP de erro. O log leva só passo, status e tamanho do corpo.
     pub(crate) fn rejected(step: &'static str, status: reqwest::StatusCode, body: String) -> Self {
-        tracing::warn!(step, status = status.as_u16(), body_len = body.len(), "signing provider rejected request");
-        Self::Rejected(Rejection { step, status: status.as_u16(), body })
+        Self::Rejected(Rejection::logged(step, status, body))
     }
 }
 
@@ -100,11 +119,14 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn displays_portuguese_messages() {
+    fn displays_portuguese_messages_without_the_body() {
+        let rejection = || Rejection::new("pwd_authorize", 401, "CPF 12345678900");
         assert_eq!(
-            SigningError::Unauthorized.to_string(),
+            SigningError::Unauthorized(rejection()).to_string(),
             "Não autorizado pelo provedor de assinatura"
         );
+        assert_eq!(SigningError::WrongPassword(rejection()).to_string(), "Senha do certificado incorreta");
+        assert!(!format!("{:?}", SigningError::WrongPassword(rejection())).contains("12345678900"));
         assert_eq!(
             SigningError::BadRequest("hash inválido".into()).to_string(),
             "hash inválido"
@@ -113,7 +135,7 @@ pub(crate) mod tests {
 
     #[test]
     fn rejection_hides_body_from_display_and_debug() {
-        let err = SigningError::Rejected(Rejection { step: "token", status: 400, body: "CPF 12345678900".into() });
+        let err = SigningError::Rejected(Rejection::new("token", 400, "CPF 12345678900"));
         assert_eq!(err.to_string(), "Provedor de assinatura recusou token (HTTP 400)");
         assert!(!format!("{err:?}").contains("12345678900"), "{err:?}");
     }

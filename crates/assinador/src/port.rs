@@ -3,6 +3,7 @@
 //! Abstrai a assinatura digital entre provedores (VIDaaS, SafeWeb…).
 
 use async_trait::async_trait;
+use thiserror::Error;
 
 use crate::error::Rejection;
 
@@ -21,32 +22,26 @@ pub struct SignedDocument {
     pub signed_pdf_bytes: Vec<u8>,
 }
 
-#[derive(Debug, Clone)]
+/// Falha ao assinar. O `Display` é a mensagem em português, sem prefixo; o
+/// corpo de uma resposta do provedor fica só na `Rejection`.
+#[derive(Debug, Clone, Error)]
 #[non_exhaustive]
 pub enum DocumentSigningError {
+    #[error("{0}")]
     ProviderError(String),
+    #[error("{0}")]
     InvalidSignedDocument(String),
+    #[error("{0}")]
     NetworkError(String),
-    AuthenticationError(String),
+    /// Token do titular recusado (SafeWeb 401/403): expirado ou revogado.
+    #[error("Não autorizado pelo provedor de assinatura")]
+    AuthenticationError(Rejection),
     /// O provedor respondeu com status HTTP de erro. Mesma classe de
     /// `ProviderError` (não é falha de rede nem de autenticação); separado só
     /// para expor status e corpo, que fica fora do `Display`.
+    #[error("{0}")]
     Rejected(Rejection),
 }
-
-impl std::fmt::Display for DocumentSigningError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::ProviderError(msg) => write!(f, "Signing provider error: {msg}"),
-            Self::InvalidSignedDocument(msg) => write!(f, "Invalid signed document: {msg}"),
-            Self::NetworkError(msg) => write!(f, "Network error: {msg}"),
-            Self::AuthenticationError(msg) => write!(f, "Authentication error: {msg}"),
-            Self::Rejected(rejection) => write!(f, "{rejection}"),
-        }
-    }
-}
-
-impl std::error::Error for DocumentSigningError {}
 
 #[async_trait]
 pub trait DocumentSigningPort: Send + Sync {
@@ -66,10 +61,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn error_display_is_human_readable() {
-        assert_eq!(
-            DocumentSigningError::ProviderError("boom".into()).to_string(),
-            "Signing provider error: boom"
-        );
+    fn display_is_portuguese_without_prefix_or_body() {
+        let rejection = || Rejection::new("pades-signature/start", 401, "CPF 12345678900");
+        let cases = [
+            (DocumentSigningError::ProviderError("Provedor não configurado: safeweb".into()), "Provedor não configurado: safeweb"),
+            (DocumentSigningError::InvalidSignedDocument("PDF inválido".into()), "PDF inválido"),
+            (DocumentSigningError::NetworkError("Erro de comunicação".into()), "Erro de comunicação"),
+            (DocumentSigningError::AuthenticationError(rejection()), "Não autorizado pelo provedor de assinatura"),
+            (
+                DocumentSigningError::Rejected(rejection()),
+                "Provedor de assinatura recusou pades-signature/start (HTTP 401)",
+            ),
+        ];
+        for (err, shown) in cases {
+            assert_eq!(err.to_string(), shown);
+            assert!(!format!("{err:?}").contains("12345678900"), "{err:?}");
+        }
     }
 }

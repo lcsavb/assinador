@@ -13,7 +13,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use super::config::SafeWebConfig;
-use crate::error::SigningError;
+use crate::error::{Rejection, SigningError};
 
 #[derive(Clone)]
 pub struct SafeWebClient {
@@ -104,8 +104,9 @@ impl SafeWebClient {
     }
 
     /// Envia a requisição e desserializa a resposta, mapeando erros HTTP:
-    /// 401/403 (e senha errada em `pwd_authorize`) viram `Unauthorized`; os
-    /// demais, `Rejected`, com o corpo fora da mensagem e dos logs.
+    /// senha errada em `pwd_authorize` vira `WrongPassword`, 401/403 viram
+    /// `Unauthorized` e os demais, `Rejected`. Todos levam a `Rejection`, com o
+    /// corpo fora da mensagem e dos logs.
     async fn send<T: DeserializeOwned>(
         &self,
         req: reqwest::RequestBuilder,
@@ -115,11 +116,15 @@ impl SafeWebClient {
         let status = resp.status();
         let body = resp.text().await.unwrap_or_default();
         if !status.is_success() {
-            let unauthorized = status == reqwest::StatusCode::UNAUTHORIZED
-                || status == reqwest::StatusCode::FORBIDDEN
-                || (step == "pwd_authorize" && is_wrong_password_message(&body));
-            let err = SigningError::rejected(step, status, body);
-            return Err(if unauthorized { SigningError::Unauthorized } else { err });
+            let wrong_password = step == "pwd_authorize" && is_wrong_password_message(&body);
+            let rejection = Rejection::logged(step, status, body);
+            return Err(match status {
+                _ if wrong_password => SigningError::WrongPassword(rejection),
+                reqwest::StatusCode::UNAUTHORIZED | reqwest::StatusCode::FORBIDDEN => {
+                    SigningError::Unauthorized(rejection)
+                }
+                _ => SigningError::Rejected(rejection),
+            });
         }
         serde_json::from_str(&body).map_err(|e| {
             // O `Display` do serde_json pode citar valores do corpo.
