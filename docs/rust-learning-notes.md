@@ -1045,3 +1045,48 @@ must not borrow from anything temporary; and it can be compared with
 `OAuthTokenResponse` deliberately does not derive `Debug`: `{:?}` on it would
 print the access token. Without the impl, any attempt to log it with `{:?}`
 fails at compile time — the type system enforces the "never log tokens" rule.
+
+## Bird ID — Task 9 — `BirdIdClient` (certificate and hash signature)
+
+### Hex-encoding bytes with an iterator
+`encode_hash` turns the 32-byte SHA-256 into 64 lowercase hex characters:
+
+```rust
+pub(crate) fn encode_hash(hash: &[u8; 32]) -> String {
+    hash.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+```
+
+`iter()` yields `&u8`; `map` turns each into a two-character `String`
+(`02` = pad to width 2 with zeros, `x` = lowercase hex); `collect()` builds
+the result. `collect` is generic over the target collection — the return type
+`String` tells it to concatenate, because `String` implements
+`FromIterator<String>`. The same call could build a `Vec<String>` instead.
+`&[u8; 32]` (a fixed-size array) rather than `&[u8]` makes "a SHA-256 has
+exactly 32 bytes" a compile-time fact.
+
+### Borrowing structs for `Serialize`, and what `'a` promises
+`HashToSign<'a>` and the private `SignatureRequest<'a>` hold `&'a str` and
+`&'a [u8; 32]` instead of owned `String`s. The request body is built from the
+caller's data and serialized immediately, so nothing needs to be copied. The
+lifetime `'a` is the compiler's guarantee that the struct never outlives the
+data it borrows: a `HashToSign` built from a local `String` cannot escape the
+function that owns that string. In a method signature,
+`hashes: &[HashToSign<'_>]` says "some lifetime, I don't need to name it".
+Fields that must be computed (`hash: String`, the hex text) are owned, and
+constants use `&'static str`.
+
+### A manual `Debug` that hides personal data
+The certificate alias looks like `NAME:CPF-2` and the PEM subject carries the
+CPF too. `#[derive(Debug)]` would print both, so `DiscoveredCertificate` gets
+an `impl fmt::Debug` that shows only the lengths and ends with
+`finish_non_exhaustive()` (rendered as `..`, signalling hidden fields). It
+still has `Debug` — so it can sit inside other `Debug` types and `{:?}`
+in tests — but `{:?}` can no longer leak the CPF. Compare with
+`OAuthTokenResponse` (Task 8), which has no `Debug` at all: there the compiler
+refuses every attempt to print it.
+
+### `#[serde(default)]` on a `Vec`
+`{"status":"N"}` has no `certificates` key. `#[serde(default)]` on
+`certificates: Vec<DiscoveredCertificate>` fills it with `Vec::default()`
+(empty), so "no certificates" is `Ok(vec![])` rather than a parse error.
