@@ -9,5 +9,4 @@ RUN cargo build --release -p themis-icp-server
 FROM gcr.io/distroless/static-debian12:nonroot
 COPY --from=build /app/target/release/themis-icp-server /usr/local/bin/themis-icp-server
 EXPOSE 8080
-ENV THEMIS_BIND=0.0.0.0:8080
 ENTRYPOINT ["/usr/local/bin/themis-icp-server"]

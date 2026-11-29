@@ -3,8 +3,8 @@
 ## 0.5.0 — Themis
 
 O projeto passou a se chamar **Themis**. Só nomes mudaram: VIDaaS, SafeWeb e
-Bird ID funcionam igual (rotas, JSON, textos de erro e assinaturas são os
-mesmos da 0.4.1).
+Bird ID funcionam igual (rotas, JSON, textos de erro da API e assinaturas
+são os mesmos da 0.4.1).
 
 - Biblioteca: crate **`themis-icp`** 0.5.0 (caminho Rust `themis_icp`), no
   lugar do `assinador` (que fica no crates.io na 0.4.0, sem versões novas).

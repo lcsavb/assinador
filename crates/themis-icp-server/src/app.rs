@@ -78,8 +78,9 @@ pub const LEGACY_BIND_VAR: &str = "ASSINADOR_BIND";
 
 /// Lê `name`; se ausente ou vazia, tenta `legacy`. Devolve o valor e o nome
 /// da variável de onde ele veio (para o aviso de descontinuação). Valor vazio
-/// conta como ausente. `get` é a fonte (em produção, `std::env::var`), para o
-/// teste não depender do ambiente do processo.
+/// conta como ausente (como o token sempre foi lido). `get` é a fonte (em
+/// produção, `std::env::var`), para o teste não depender do ambiente do
+/// processo.
 pub fn env_with_fallback<'a>(
     name: &'a str,
     legacy: &'a str,
@@ -88,6 +89,20 @@ pub fn env_with_fallback<'a>(
     [name, legacy]
         .into_iter()
         .find_map(|var| get(var).filter(|v| !v.is_empty()).map(|v| (v, var)))
+}
+
+/// Como [`env_with_fallback`], mas valor vazio **conta como definido**: só
+/// cai para `legacy` se `name` não existir. Usada no endereço de escuta, em
+/// que um valor vazio sempre falhou no bind; tratá-lo como ausente faria o
+/// servidor ouvir em `0.0.0.0:8080` sem ninguém pedir.
+pub fn env_with_fallback_keep_empty<'a>(
+    name: &'a str,
+    legacy: &'a str,
+    get: impl Fn(&str) -> Option<String>,
+) -> Option<(String, &'a str)> {
+    [name, legacy]
+        .into_iter()
+        .find_map(|var| get(var).map(|v| (v, var)))
 }
 
 /// Bird ID exige `THEMIS_API_TOKEN` (ou o antigo `ASSINADOR_API_TOKEN`): o
@@ -149,8 +164,45 @@ pub fn router(state: AppState) -> Router {
 #[cfg(test)]
 mod tests {
     use super::{
-        check_birdid_api_token, env_with_fallback, API_TOKEN_VAR, LEGACY_API_TOKEN_VAR,
+        check_birdid_api_token, env_with_fallback, env_with_fallback_keep_empty, API_TOKEN_VAR,
+        BIND_VAR, LEGACY_API_TOKEN_VAR, LEGACY_BIND_VAR,
     };
+
+    #[test]
+    fn bind_keeps_an_empty_value_so_the_bind_fails() {
+        // Vazio no nome novo não cai para o antigo nem para o default: o bind
+        // de "" falha, como antes do rename.
+        let got = env_with_fallback_keep_empty(
+            BIND_VAR,
+            LEGACY_BIND_VAR,
+            env(&[("THEMIS_BIND", ""), ("ASSINADOR_BIND", "127.0.0.1:1")]),
+        );
+        assert_eq!(got, Some((String::new(), "THEMIS_BIND")));
+        let got = env_with_fallback_keep_empty(
+            BIND_VAR,
+            LEGACY_BIND_VAR,
+            env(&[("ASSINADOR_BIND", "")]),
+        );
+        assert_eq!(got, Some((String::new(), "ASSINADOR_BIND")));
+        assert!("".parse::<std::net::SocketAddr>().is_err());
+    }
+
+    #[test]
+    fn bind_prefers_the_new_name_and_falls_back_to_the_legacy_one() {
+        let got = env_with_fallback_keep_empty(
+            BIND_VAR,
+            LEGACY_BIND_VAR,
+            env(&[("THEMIS_BIND", "0.0.0.0:1"), ("ASSINADOR_BIND", "0.0.0.0:2")]),
+        );
+        assert_eq!(got, Some(("0.0.0.0:1".to_string(), "THEMIS_BIND")));
+        let got = env_with_fallback_keep_empty(
+            BIND_VAR,
+            LEGACY_BIND_VAR,
+            env(&[("ASSINADOR_BIND", "0.0.0.0:2")]),
+        );
+        assert_eq!(got, Some(("0.0.0.0:2".to_string(), "ASSINADOR_BIND")));
+        assert_eq!(env_with_fallback_keep_empty(BIND_VAR, LEGACY_BIND_VAR, env(&[])), None);
+    }
 
     fn env(pairs: &'static [(&'static str, &'static str)]) -> impl Fn(&str) -> Option<String> {
         move |k| pairs.iter().find(|(n, _)| *n == k).map(|(_, v)| v.to_string())

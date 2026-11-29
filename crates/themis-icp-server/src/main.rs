@@ -4,16 +4,24 @@ use themis_icp::{
     BirdIdConfig, BirdIdSigner, SafeWebConfig, SafeWebSigner, SigningError, VidaasConfig, VidaasSigner,
 };
 use themis_icp_server::app::{
-    check_birdid_api_token, env_with_fallback, router, AppState, API_TOKEN_VAR, BIND_VAR,
-    LEGACY_API_TOKEN_VAR, LEGACY_BIND_VAR,
+    check_birdid_api_token, env_with_fallback, env_with_fallback_keep_empty, router, AppState,
+    API_TOKEN_VAR, BIND_VAR, LEGACY_API_TOKEN_VAR, LEGACY_BIND_VAR,
 };
 
-/// Lê uma variável com fallback para o nome antigo; avisa (uma vez, aqui na
-/// inicialização) quando só o nome antigo está definido.
-fn env_var(name: &str, legacy: &str) -> Option<String> {
-    let (value, from) = env_with_fallback(name, legacy, |v| std::env::var(v).ok())?;
+/// Fonte real das variáveis.
+fn os_env(var: &str) -> Option<String> {
+    std::env::var(var).ok()
+}
+
+/// Avisos da leitura com fallback (uma vez, aqui na inicialização): o nome
+/// antigo está descontinuado; e, se os dois nomes estiverem definidos com
+/// valores diferentes, o antigo foi ignorado. Os valores não vão para o log.
+fn warn_legacy(found: Option<(String, &str)>, name: &str, legacy: &str) -> Option<String> {
+    let (value, from) = found?;
     if from == legacy {
         tracing::warn!("{legacy} está descontinuada; use {name}");
+    } else if os_env(legacy).is_some_and(|old| !old.is_empty() && old != value) {
+        tracing::warn!("{name} e {legacy} definidas com valores diferentes; vale {name}");
     }
     Some(value)
 }
@@ -62,7 +70,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     e/ou BIRDID_CLIENT_ID/BIRDID_CLIENT_SECRET/BIRDID_CALLBACK_URL"
             .into());
     }
-    let api_token = env_var(API_TOKEN_VAR, LEGACY_API_TOKEN_VAR);
+    let api_token = warn_legacy(
+        env_with_fallback(API_TOKEN_VAR, LEGACY_API_TOKEN_VAR, os_env),
+        API_TOKEN_VAR,
+        LEGACY_API_TOKEN_VAR,
+    );
     check_birdid_api_token(birdid.is_some(), api_token.as_deref())?;
     tracing::info!(
         vidaas = vidaas.is_some(),
@@ -78,7 +90,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     state.api_token = api_token;
 
-    let addr = env_var(BIND_VAR, LEGACY_BIND_VAR).unwrap_or_else(|| "0.0.0.0:8080".to_string());
+    // Vazio não é "ausente" aqui: um endereço vazio falha no bind, como antes.
+    let addr = warn_legacy(
+        env_with_fallback_keep_empty(BIND_VAR, LEGACY_BIND_VAR, os_env),
+        BIND_VAR,
+        LEGACY_BIND_VAR,
+    )
+    .unwrap_or_else(|| "0.0.0.0:8080".to_string());
     let listener = tokio::net::TcpListener::bind(&addr).await?;
     tracing::info!("themis-icp-server ouvindo em {addr}");
     axum::serve(listener, router(state)).await?;
