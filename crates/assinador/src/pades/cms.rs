@@ -412,10 +412,7 @@ mod tests {
         let scv2 = value.decode_as::<SigningCertificateV2>().unwrap();
         assert_eq!(scv2.certs.len(), 1);
         let id = &scv2.certs[0];
-        assert_eq!(
-            id.cert_hash.as_bytes(),
-            Sha256::digest(cert.der()).as_slice()
-        );
+        assert_eq!(id.cert_hash.as_bytes(), &Sha256::digest(cert.der())[..]);
         let issuer_serial = id.issuer_serial.as_ref().expect("issuerSerial presente");
         let tbs = &cert.parsed().tbs_certificate;
         assert_eq!(
@@ -429,8 +426,8 @@ mod tests {
     fn sha256_is_the_hash_of_der() {
         let attrs = build();
         assert_eq!(
-            attrs.sha256().unwrap().as_slice(),
-            Sha256::digest(attrs.der().unwrap()).as_slice()
+            attrs.sha256().unwrap(),
+            <[u8; 32]>::from(Sha256::digest(attrs.der().unwrap()))
         );
     }
 

@@ -952,8 +952,11 @@ for byte (PKCS#1 v1.5 has no randomness). It is a `fn`, not a `const`:
 `verify_integrity` finds the last signature field with
 `fn collect_signature<'a>(doc: &'a Document, .., found: &mut Option<&'a Dictionary>)`:
 the dictionary it stores borrows from `doc`, and the `'a` tells the compiler
-that `found` can't outlive the document. A depth limit guards against `/Kids`
-cycles in hostile PDFs.
+that `found` can't outlive the document. A depth limit alone does not stop
+hostile `/Kids`: a field listing the same child twice at every level makes the
+walk exponential while staying shallow. So the walk also keeps a
+`HashSet<ObjectId>` of the references it has entered and skips repeats; each
+field is then visited at most once, and the depth limit only bounds recursion.
 
 ## Bird ID — Task 7 — `BirdIdConfig`
 

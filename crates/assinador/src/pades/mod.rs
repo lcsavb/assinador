@@ -1,5 +1,4 @@
 //! PAdES (PDF Advanced Electronic Signatures) no perfil AD-RB da ICP-Brasil.
-
 //!
 //! [`sign_documents`] prepara cada PDF, pede ao [`RawHashSigner`] (quem tem a
 //! chave privada) as assinaturas de todos os hashes numa chamada só, confere
@@ -130,6 +129,11 @@ pub async fn sign_documents(
 ) -> Result<Vec<SignedDocument>, DocumentSigningError> {
     if documents.is_empty() {
         return Ok(Vec::new());
+    }
+    // Sem chave RSA nenhuma assinatura conferiria: falha antes de gastar uma
+    // chamada (e créditos) no PSC.
+    if !certificate.has_rsa_key() {
+        return Err(PadesError::UnsupportedKey.into());
     }
 
     // 1. Prepara cada PDF e calcula o hash a assinar. Os `SignedAttributes`
@@ -403,5 +407,33 @@ mod tests {
                 matches!(DocumentSigningError::from(err), DocumentSigningError::InvalidSignedDocument(m) if m == shown)
             );
         }
+    }
+
+    #[tokio::test]
+    async fn non_rsa_certificate_fails_before_calling_the_signer() {
+        use const_oid::ObjectIdentifier;
+        use der::Encode;
+
+        let mut parsed = test_certificate().parsed().clone();
+        // id-ecPublicKey: a chave deixa de ser RSA.
+        parsed.tbs_certificate.subject_public_key_info.algorithm.oid =
+            ObjectIdentifier::new_unwrap("1.2.840.10045.2.1");
+        let ec = SignerCertificate::from_der(&parsed.to_der().unwrap()).unwrap();
+        let signer = CountingSigner::default();
+        let err = sign_documents(
+            &signer,
+            &ec,
+            &PadesProfile::ICP_BRASIL_AD_RB,
+            fixed_time(),
+            vec![doc("a", sample_pdf())],
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            matches!(&err, DocumentSigningError::InvalidSignedDocument(m)
+                if *m == PadesError::UnsupportedKey.to_string()),
+            "{err:?}"
+        );
+        assert_eq!(signer.calls.load(Ordering::SeqCst), 0);
     }
 }

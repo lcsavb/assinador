@@ -1,12 +1,15 @@
 //! Conferência de uma assinatura PAdES já embutida no PDF.
 
+use std::collections::HashSet;
+use std::fmt;
+
 use ::cms::cert::CertificateChoices;
 use ::cms::content_info::ContentInfo;
 use ::cms::signed_data::{SignedAttributes as SignedAttributesSet, SignedData, SignerIdentifier};
 use const_oid::ObjectIdentifier;
 use der::asn1::{Any, OctetString};
 use der::{Decode, Encode, Reader, SliceReader};
-use lopdf::{Dictionary, Document, Object};
+use lopdf::{Dictionary, Document, Object, ObjectId};
 use sha2::{Digest, Sha256};
 use x509_cert::Certificate;
 
@@ -16,7 +19,10 @@ use super::cms::{
 use super::{PadesError, SignerCertificate};
 
 /// O que [`verify_integrity`] encontrou na assinatura conferida.
-#[derive(Debug, Clone)]
+///
+/// `Debug` manual: o certificado traz `NOME:CPF` no subject, então só o
+/// tamanho do DER aparece em `{:?}` (e em logs).
+#[derive(Clone)]
 #[non_exhaustive]
 pub struct SignatureReport {
     /// `/Filter` do dicionário de assinatura.
@@ -36,6 +42,24 @@ pub struct SignatureReport {
     pub policy_hash: Option<Vec<u8>>,
     /// DER do certificado do signatário embutido no CMS.
     pub signer_certificate_der: Vec<u8>,
+}
+
+impl fmt::Debug for SignatureReport {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SignatureReport")
+            .field("filter", &self.filter)
+            .field("sub_filter", &self.sub_filter)
+            .field("byte_range", &self.byte_range)
+            .field("covers_whole_file", &self.covers_whole_file)
+            .field("signed_attribute_oids", &self.signed_attribute_oids)
+            .field("policy_oid", &self.policy_oid)
+            .field("policy_hash", &self.policy_hash)
+            .field(
+                "signer_certificate_der_len",
+                &self.signer_certificate_der.len(),
+            )
+            .finish()
+    }
 }
 
 /// Confere a ÚLTIMA assinatura do PDF: ByteRange, messageDigest e assinatura RSA
@@ -88,7 +112,8 @@ pub fn verify_integrity(pdf: &[u8]) -> Result<SignatureReport, PadesError> {
         .ok_or_else(|| invalid("atributo messageDigest ausente"))?
         .decode_as()
         .map_err(|e| malformed(&e))?;
-    if message_digest.as_bytes() != hasher.finalize().as_slice() {
+    let digest: [u8; 32] = hasher.finalize().into();
+    if message_digest.as_bytes() != digest {
         return Err(PadesError::DigestMismatch);
     }
 
@@ -96,6 +121,9 @@ pub fn verify_integrity(pdf: &[u8]) -> Result<SignatureReport, PadesError> {
     let certificate = signer_certificate(&signed_data, &signer_info.sid)?;
     let certificate_der = certificate.to_der().map_err(|e| malformed(&e))?;
     let certificate = SignerCertificate::from_der(&certificate_der)?;
+    // Os atributos são decodificados e recodificados em DER (SET OF ordenado).
+    // Um CMS de terceiros que os assinou fora da ordem DER não confere aqui:
+    // falha fechada, nunca um falso "válido".
     let attrs_der = attrs.to_der().map_err(|e| malformed(&e))?;
     verify_raw_signature(&certificate, &attrs_der, signer_info.signature.as_bytes())?;
 
@@ -119,7 +147,8 @@ pub fn verify_integrity(pdf: &[u8]) -> Result<SignatureReport, PadesError> {
     })
 }
 
-/// Limite de aninhamento de `/Kids` (protege contra ciclos).
+/// Limite de aninhamento de `/Kids` (só limita a recursão; ciclos e filhos
+/// repetidos são cortados pelo conjunto de referências visitadas).
 const MAX_FIELD_DEPTH: usize = 32;
 
 /// Dicionário `/V` do último campo `/FT /Sig` preenchido de `/AcroForm /Fields`
@@ -136,7 +165,8 @@ fn last_signature(doc: &Document) -> Result<Option<&Dictionary>, PadesError> {
         return Ok(None);
     };
     let mut found = None;
-    collect_signature(doc, fields, None, 0, &mut found)?;
+    let mut visited = HashSet::new();
+    collect_signature(doc, fields, None, 0, &mut visited, &mut found)?;
     Ok(found)
 }
 
@@ -145,6 +175,7 @@ fn collect_signature<'a>(
     fields: &'a Object,
     inherited_ft: Option<&'a [u8]>,
     depth: usize,
+    visited: &mut HashSet<ObjectId>,
     found: &mut Option<&'a Dictionary>,
 ) -> Result<(), PadesError> {
     if depth > MAX_FIELD_DEPTH {
@@ -154,6 +185,13 @@ fn collect_signature<'a>(
         .as_array()
         .map_err(|_| invalid("/Fields não é um array"))?;
     for field in fields {
+        // Cada campo indireto é visitado uma vez só: um `/Kids` que repete o
+        // mesmo filho (ou aponta para um ancestral) não multiplica o trabalho.
+        if let Object::Reference(id) = field {
+            if !visited.insert(*id) {
+                continue;
+            }
+        }
         let Ok(field) = resolve(doc, field).as_dict() else {
             continue;
         };
@@ -170,7 +208,7 @@ fn collect_signature<'a>(
             }
         }
         if let Ok(kids) = field.get(b"Kids") {
-            collect_signature(doc, kids, ft, depth + 1, found)?;
+            collect_signature(doc, kids, ft, depth + 1, visited, found)?;
         }
     }
     Ok(())
@@ -364,5 +402,76 @@ mod tests {
         let report = verify_integrity(&pdf).unwrap();
         assert!(!report.covers_whole_file);
         assert_eq!(report.byte_range[2] + report.byte_range[3], len);
+    }
+
+    #[tokio::test]
+    async fn report_debug_hides_the_signer_certificate() {
+        let report = verify_integrity(&signed_sample().await).unwrap();
+        let shown = format!("{report:?}");
+        assert!(!shown.contains("12345678909"), "{shown}");
+        // O CPF da fixture em bytes, como `Vec<u8>` apareceria no `{:?}`.
+        let cpf_bytes = format!("{:?}", b"12345678909".to_vec());
+        assert!(
+            !shown.contains(&cpf_bytes[1..cpf_bytes.len() - 1]),
+            "{shown}"
+        );
+        let der_len = report.signer_certificate_der.len();
+        assert!(
+            shown.contains(&format!("signer_certificate_der_len: {der_len}")),
+            "{shown}"
+        );
+    }
+
+    /// Documento só com `/AcroForm /Fields [topo]`, em que cada nível tem
+    /// `/Kids` com `fanout` referências ao MESMO filho, e `levels` níveis
+    /// acima de um campo de assinatura preenchido.
+    fn doc_with_shared_kids(levels: usize, fanout: usize) -> Document {
+        use lopdf::dictionary;
+
+        let mut doc = Document::with_version("1.7");
+        let sig = doc.add_object(dictionary! { "Filter" => "Adobe.PPKLite" });
+        let mut child = doc.add_object(dictionary! { "FT" => "Sig", "V" => sig });
+        for _ in 0..levels {
+            let kids = vec![Object::Reference(child); fanout];
+            child = doc.add_object(dictionary! { "Kids" => kids });
+        }
+        let acroform = doc.add_object(dictionary! { "Fields" => vec![Object::Reference(child)] });
+        let catalog = doc.add_object(dictionary! { "Type" => "Catalog", "AcroForm" => acroform });
+        doc.trailer.set("Root", catalog);
+        doc
+    }
+
+    #[test]
+    fn repeated_kids_are_walked_once() {
+        // Sem o conjunto de visitados seriam 3^25 (~8,5e11) visitas.
+        let doc = doc_with_shared_kids(25, 3);
+        let started = std::time::Instant::now();
+        let sig = last_signature(&doc)
+            .unwrap()
+            .expect("assinatura encontrada");
+        assert_eq!(
+            sig.get(b"Filter").unwrap().as_name().unwrap(),
+            b"Adobe.PPKLite"
+        );
+        assert!(started.elapsed() < std::time::Duration::from_secs(1));
+    }
+
+    #[test]
+    fn self_referencing_kids_do_not_loop() {
+        use lopdf::dictionary;
+
+        let mut doc = Document::with_version("1.7");
+        let field_id = doc.new_object_id();
+        doc.objects.insert(
+            field_id,
+            Object::Dictionary(dictionary! {
+                "Kids" => vec![Object::Reference(field_id), Object::Reference(field_id)],
+            }),
+        );
+        let acroform =
+            doc.add_object(dictionary! { "Fields" => vec![Object::Reference(field_id)] });
+        let catalog = doc.add_object(dictionary! { "Type" => "Catalog", "AcroForm" => acroform });
+        doc.trailer.set("Root", catalog);
+        assert!(last_signature(&doc).unwrap().is_none());
     }
 }

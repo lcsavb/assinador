@@ -41,16 +41,16 @@ mod tests {
         assert_eq!(&tail[2..], &PA_PADES_AD_RB_V1_3.hash_sha256);
         // DOC-ICP-15.03, Nota 2: hash interno = SHA-256 de signPolicyHashAlg ‖ signPolicyInfo.
         assert_eq!(
-            Sha256::digest(&body[4..]).as_slice(),
-            &PA_PADES_AD_RB_V1_3.hash_sha256
+            <[u8; 32]>::from(Sha256::digest(&body[4..])),
+            PA_PADES_AD_RB_V1_3.hash_sha256
         );
     }
 
     #[test]
     fn constant_is_not_the_lpa_hash_of_the_whole_file() {
         assert_ne!(
-            Sha256::digest(PA).as_slice(),
-            &PA_PADES_AD_RB_V1_3.hash_sha256
+            <[u8; 32]>::from(Sha256::digest(PA)),
+            PA_PADES_AD_RB_V1_3.hash_sha256
         );
     }
 
