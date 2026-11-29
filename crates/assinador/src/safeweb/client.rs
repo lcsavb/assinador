@@ -166,7 +166,9 @@ impl SafeWebClient {
             file: PadesFileContent { content: base64::engine::general_purpose::STANDARD.encode(pdf) },
         };
         let req = self.client.post(self.url("pades-signature/start")).bearer_auth(access_token).json(&body);
-        self.send(req, "pades-signature/start").await
+        let started: PadesStartResponse = self.send(req, "pades-signature/start").await?;
+        tracing::info!(document_id = %started.id, "safeweb pades start ok");
+        Ok(started)
     }
 
     /// `POST /pades-signature/apply` — aplica a assinatura (sem carimbo visível).
@@ -179,7 +181,9 @@ impl SafeWebClient {
     ) -> Result<(), SigningError> {
         let body = PadesApplyRequest { id: document_id, signature_policy, alias };
         let req = self.client.post(self.url("pades-signature/apply")).bearer_auth(access_token).json(&body);
-        self.send::<serde_json::Value>(req, "pades-signature/apply").await.map(|_| ())
+        self.send::<serde_json::Value>(req, "pades-signature/apply").await?;
+        tracing::info!(document_id, "safeweb pades apply ok");
+        Ok(())
     }
 
     /// `GET /pades-signature/finish?documentId=...` — recupera o PDF assinado (base64).
@@ -189,6 +193,8 @@ impl SafeWebClient {
             .get(self.url("pades-signature/finish"))
             .query(&[("documentId", document_id)])
             .bearer_auth(access_token);
-        self.send(req, "pades-signature/finish").await
+        let finished = self.send(req, "pades-signature/finish").await?;
+        tracing::info!(document_id, "safeweb pades finish ok");
+        Ok(finished)
     }
 }
