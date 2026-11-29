@@ -5,6 +5,7 @@ pub mod client;
 pub mod config;
 pub mod dispatcher;
 pub mod error;
+pub mod pades;
 pub mod pkce;
 pub mod port;
 pub mod safeweb;

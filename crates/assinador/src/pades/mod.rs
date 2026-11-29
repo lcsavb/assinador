@@ -1,0 +1,27 @@
+//! PAdES (PDF Advanced Electronic Signatures) no perfil AD-RB da ICP-Brasil.
+
+pub mod policy;
+
+/// Erros ao preparar, montar ou conferir uma assinatura PAdES.
+#[derive(Debug, Clone, thiserror::Error)]
+#[non_exhaustive]
+pub enum PadesError {
+    #[error("PDF inválido ou não suportado: {0}")]
+    InvalidPdf(String),
+    #[error("PDF criptografado não pode ser assinado")]
+    EncryptedPdf,
+    #[error("Certificado inválido: {0}")]
+    InvalidCertificate(String),
+    #[error("Somente chaves RSA são suportadas")]
+    UnsupportedKey,
+    #[error("A assinatura devolvida não confere com o certificado")]
+    SignatureMismatch,
+    #[error("Assinatura de {len} bytes não cabe no espaço reservado ({reserved} bytes)")]
+    CmsTooLarge { len: usize, reserved: usize },
+    #[error("Falha ao codificar a assinatura: {0}")]
+    Encoding(String),
+    #[error("O PDF não contém assinatura")]
+    NoSignature,
+    #[error("O resumo do documento não confere com a assinatura")]
+    DigestMismatch,
+}

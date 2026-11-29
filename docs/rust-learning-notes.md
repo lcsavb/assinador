@@ -648,3 +648,51 @@ reading rx's UI layer showed the working call passes `resp.authorization_token`
 Library + microservice complete, 22 tests green, and a **real ICP-Brasil
 signature** produced against production VIDaaS (`/Type /Sig`, `/SubFilter
 /PBAD.PAdES`). The one bug that mocks hid was caught and fixed by the live run.
+
+---
+
+## Bird ID — Task 1 — Dependencies, MSRV and the signature policy
+
+### `const` and fixed-size arrays (`[u8; 32]`)
+`PA_PADES_AD_RB_V1_3` in `pades/policy.rs` is a `const`: the value is computed at
+compile time and inlined wherever it's used — no allocation, no runtime init.
+Its hash field is `[u8; 32]`, an array whose length is **part of the type**. A
+SHA-256 digest is always 32 bytes, so the type itself rules out "a 31-byte hash";
+compare with `Vec<u8>` (any length, heap-allocated) or `&[u8]` (a borrowed slice
+of any length). Strings in a `const` are `&'static str`: they live in the binary
+for the whole program, so no owner is needed.
+
+### `include_bytes!`
+`const PA: &[u8] = include_bytes!("../../tests/fixtures/PA_PAdES_AD_RB_v1_3.der");`
+embeds the file into the compiled test binary as a `&'static [u8; N]`. The path is
+relative to the **source file**, not the crate root. We keep it inside
+`#[cfg(test)]`, so the 4.7 KB file never ends up in the library users get.
+
+### Crate features
+`der = { version = "0.7", features = ["derive", "oid", "alloc"] }` turns on
+optional parts of a crate (here: `#[derive(Sequence)]`, OID types, heap-backed
+types). Features are **additive and unified**: if any crate in the graph enables
+a feature, everyone gets it. That's why `der/std` reaches us indirectly through
+`x509-cert`'s default features.
+
+### MSRV (Minimum Supported Rust Version)
+`rust-version = "1.88"` declares the oldest compiler the crate supports; the CI
+`msrv` job checks it with `dtolnay/rust-toolchain@1.88`. MSRV is about the whole
+dependency **graph**, not only our code: `lopdf 0.47` pulls `aes 0.9.4`, which
+needs Rust 1.89. Fix: `cargo update -p aes --precise 0.9.2` pins an older,
+compatible version in `Cargo.lock` (and the lock file is committed). Never run a
+broad `cargo update` afterwards, or the pin is lost.
+
+### DER/ASN.1 as TLV (tag, length, value)
+DER encodes everything as **Tag, Length, Value**. The policy file starts with
+`30 82 12 68`: tag `0x30` = SEQUENCE, `0x82` = "the length takes the next 2
+bytes", `0x1268` = 4712 bytes of value (4 + 4712 = 4716, the file size). It ends
+with `04 20` + 32 bytes: tag `0x04` = OCTET STRING, length `0x20` = 32 — the
+policy's own hash. The test proves that hash is SHA-256 of `body[4..]` (the
+fields after the outer header), i.e. the *internal* hash, which differs from the
+SHA-256 of the whole file published on the LPA list.
+
+### TDD: RED is "doesn't compile"
+The first `cargo test -p assinador pades::policy` failed with
+`E0425: cannot find value PA_PADES_AD_RB_V1_3` — in Rust, a missing item is a
+compile error, which counts as the failing step before writing the constant.
