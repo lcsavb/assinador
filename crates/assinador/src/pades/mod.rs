@@ -4,6 +4,8 @@ mod cert;
 #[cfg_attr(not(test), allow(dead_code))] // usado a partir da Tarefa 6
 mod cms;
 pub mod policy;
+#[cfg(test)]
+pub(crate) mod test_support;
 
 pub use cert::SignerCertificate;
 

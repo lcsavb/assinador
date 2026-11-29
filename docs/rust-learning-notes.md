@@ -789,3 +789,48 @@ tag and can write its value", which is why `attribute` takes
 `SignaturePolicyId::to_der()` with the hex bytes cut from a PDF signed by Valid.
 If it ever fails, `openssl asn1parse -inform DER` on both sides shows where the
 TLV trees diverge.
+
+## Bird ID — Task 4 — Verifying the raw signature and assembling `SignedData`
+
+### RSA PKCS#1 v1.5 and `DigestInfo`
+A PKCS#1 v1.5 signature over SHA-256 does not sign the 32-byte hash alone: it
+signs `DigestInfo ::= SEQUENCE { AlgorithmIdentifier(sha256), OCTET STRING hash }`,
+a DER prefix that says *which* hash this is. A PSC that signs the bare hash
+produces a mathematically valid RSA signature that every verifier rejects. The
+test `rejects_a_signature_of_the_bare_hash_without_digest_info` builds exactly
+that with `private_key().sign(Pkcs1v15Sign::new_unprefixed(), hash)` and checks
+we answer `SignatureMismatch`.
+
+### `Verifier` and `PrehashSigner`: two traits, two jobs
+`VerifyingKey::<Sha256>::new(public_key).verify(signed_attrs_der, &signature)`
+— `Verifier::verify` takes the **message** and hashes it itself; the type
+parameter `<Sha256>` picks both the hash and the `DigestInfo` prefix. The test
+double does the opposite, like Bird ID, which only ever sees the hash:
+`SigningKey::<Sha256>::new(key).sign_prehash(hash)` (`hazmat::PrehashSigner`,
+"hazmat" because you promise the bytes really are a SHA-256). Traits are only
+usable when in scope, hence `use rsa::signature::Verifier;`.
+
+### Verify before embedding
+`assemble` calls `verify_raw_signature` first, so a CMS with a wrong signature
+can never be built — the guarantee lives in the type that produces the bytes,
+not in every caller remembering to check. Every format or math error is
+collapsed into one variant with `.map_err(|_| PadesError::SignatureMismatch)`:
+the caller doesn't need to know *why* the bytes were wrong.
+
+### `Any::from_der` to wrap one structure in another
+`ContentInfo.content` is `[0] EXPLICIT ANY`. We encode the `SignedData`
+first, then `Any::from_der(&signed_data.to_der()?)` turns those bytes back into
+an owned "any TLV" value that `ContentInfo` can hold. On the way back the test
+does `content_info.content.decode_as::<SignedData>()`.
+
+### Newtypes without the convenience impl
+`CertificateSet(pub SetOfVec<CertificateChoices>)` only implements
+`TryFrom<Vec<_>>` with the `cms/std` feature. Instead of adding a feature we
+build the inner set and wrap it: `SetOfVec::try_from(vec![..]).map(CertificateSet)`
+— a tuple-struct name is also a function `fn(SetOfVec<_>) -> CertificateSet`.
+
+### Testing raw DER order
+`SetOfVec` re-sorts when **decoding**, so decode-based tests can't notice if
+`der()` ever emits attributes out of order. `signed_attributes_der_is_in_strict_der_order`
+walks the raw TLVs with `SliceReader::tlv_bytes()` and compares neighbours as
+byte slices (`pair[0] < pair[1]` — slices compare lexicographically).

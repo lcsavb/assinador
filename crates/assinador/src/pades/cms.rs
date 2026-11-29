@@ -3,10 +3,22 @@
 //! São exatamente os quatro obrigatórios da Tabela A.14 do DOC-ICP-15.03:
 //! `contentType`, `messageDigest`, `signingCertificateV2` e `sigPolicyId`.
 //! `signingTime` é proibido (ND) e não entra.
+//!
+//! Também confere a assinatura RSA devolvida pelo PSC e monta o `SignedData`
+//! (RFC 5652) que vai dentro de `/Contents`.
 
+use cms::cert::{CertificateChoices, IssuerAndSerialNumber};
+use cms::content_info::{CmsVersion, ContentInfo};
+use cms::signed_data::{
+    CertificateSet, EncapsulatedContentInfo, SignedData, SignerIdentifier, SignerInfo, SignerInfos,
+};
 use const_oid::ObjectIdentifier;
-use der::asn1::{Any, Ia5String, OctetString, SetOfVec};
-use der::{Encode, EncodeValue, Sequence, Tagged};
+use der::asn1::{Any, Ia5String, Null, OctetString, SetOfVec};
+use der::{Decode, Encode, EncodeValue, Sequence, Tagged};
+use rsa::pkcs1v15::{Signature, VerifyingKey};
+use rsa::pkcs8::DecodePublicKey;
+use rsa::signature::Verifier;
+use rsa::RsaPublicKey;
 use sha2::{Digest, Sha256};
 use spki::AlgorithmIdentifierOwned;
 use x509_cert::attr::Attribute;
@@ -31,6 +43,10 @@ const SPURI: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.9
 const ID_DATA: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.7.1");
 /// `id-sha256` (NIST).
 const SHA256: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.16.840.1.101.3.4.2.1");
+/// `id-signedData` (PKCS #7): o `contentType` do `ContentInfo` externo.
+const ID_SIGNED_DATA: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.7.2");
+/// `sha256WithRSAEncryption` (PKCS #1): RSA PKCS#1 v1.5 sobre SHA-256.
+const SHA256_WITH_RSA: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.1.11");
 
 /// `IssuerSerial ::= SEQUENCE { issuer GeneralNames, serialNumber CertificateSerialNumber }`
 /// (RFC 5035; o campo `issuerUID` opcional não é usado).
@@ -110,6 +126,110 @@ impl SignedAttributes {
     /// SHA-256 de [`Self::der`]: o hash que o PSC assina.
     pub(crate) fn sha256(&self) -> Result<[u8; 32], PadesError> {
         Ok(Sha256::digest(self.der()?).into())
+    }
+}
+
+/// Confere que `signature` é RSA PKCS#1 v1.5 (SHA-256, com `DigestInfo`) de
+/// `signed_attrs_der` pela chave pública de `cert`.
+///
+/// Recebe os **bytes** dos atributos (não o hash): o `VerifyingKey` calcula o
+/// SHA-256 e confere o `DigestInfo` dentro da assinatura. Qualquer assinatura
+/// malformada ou que não confere vira [`PadesError::SignatureMismatch`].
+pub(crate) fn verify_raw_signature(
+    cert: &SignerCertificate,
+    signed_attrs_der: &[u8],
+    signature: &[u8],
+) -> Result<(), PadesError> {
+    if !cert.has_rsa_key() {
+        return Err(PadesError::UnsupportedKey);
+    }
+    let spki = cert
+        .parsed()
+        .tbs_certificate
+        .subject_public_key_info
+        .to_der()
+        .map_err(encoding)?;
+    let public_key = RsaPublicKey::from_public_key_der(&spki).map_err(|e| {
+        PadesError::InvalidCertificate(format!("chave pública RSA malformada: {e}"))
+    })?;
+    let signature = Signature::try_from(signature).map_err(|_| PadesError::SignatureMismatch)?;
+    VerifyingKey::<Sha256>::new(public_key)
+        .verify(signed_attrs_der, &signature)
+        .map_err(|_| PadesError::SignatureMismatch)
+}
+
+/// Monta o `ContentInfo` (DER) com o `SignedData` destacado (sem `eContent`):
+/// um certificado (o do signatário) e um `SignerInfo` com `attrs` e `signature`.
+///
+/// Confere a assinatura **antes** de embutir: um CMS com assinatura errada
+/// nunca sai daqui.
+pub(crate) fn assemble(
+    attrs: SignedAttributes,
+    signature: &[u8],
+    cert: &SignerCertificate,
+) -> Result<Vec<u8>, PadesError> {
+    verify_raw_signature(cert, &attrs.der()?, signature)?;
+
+    let parsed = cert.parsed();
+    // O `Certificate` é recodificado ao montar o CMS; ele precisa ser
+    // idêntico aos bytes da AC, senão o `certHash` do signingCertificateV2
+    // deixaria de bater.
+    if parsed.to_der().map_err(encoding)? != cert.der() {
+        return Err(PadesError::InvalidCertificate(
+            "o DER do certificado não é canônico".to_owned(),
+        ));
+    }
+    let tbs = &parsed.tbs_certificate;
+
+    let signer_info = SignerInfo {
+        version: CmsVersion::V1,
+        sid: SignerIdentifier::IssuerAndSerialNumber(IssuerAndSerialNumber {
+            issuer: tbs.issuer.clone(),
+            serial_number: tbs.serial_number.clone(),
+        }),
+        digest_alg: sha256_algorithm(),
+        signed_attrs: Some(attrs.0),
+        signature_algorithm: AlgorithmIdentifierOwned {
+            oid: SHA256_WITH_RSA,
+            parameters: Some(Any::from(Null)),
+        },
+        signature: octets(signature.to_vec())?,
+        unsigned_attrs: None,
+    };
+
+    let signed_data = SignedData {
+        version: CmsVersion::V1,
+        digest_algorithms: SetOfVec::try_from(vec![sha256_algorithm()]).map_err(encoding)?,
+        encap_content_info: EncapsulatedContentInfo {
+            econtent_type: ID_DATA,
+            econtent: None,
+        },
+        certificates: Some(
+            SetOfVec::try_from(vec![CertificateChoices::Certificate(parsed.clone())])
+                .map(CertificateSet)
+                .map_err(encoding)?,
+        ),
+        crls: None,
+        signer_infos: SetOfVec::try_from(vec![signer_info])
+            .map(SignerInfos)
+            .map_err(encoding)?,
+    };
+
+    // `ContentInfo.content` é `ANY`: embrulhamos o DER do `SignedData`.
+    let content = Any::from_der(&signed_data.to_der().map_err(encoding)?).map_err(encoding)?;
+    ContentInfo {
+        content_type: ID_SIGNED_DATA,
+        content,
+    }
+    .to_der()
+    .map_err(encoding)
+}
+
+/// SHA-256 **sem** `parameters` (como na referência da Valid).
+fn sha256_algorithm() -> AlgorithmIdentifierOwned {
+    AlgorithmIdentifierOwned {
+        oid: SHA256,
+        parameters: None,
     }
 }
 
@@ -285,6 +405,193 @@ mod tests {
         assert_eq!(
             attrs.sha256().unwrap().as_slice(),
             Sha256::digest(attrs.der().unwrap()).as_slice()
+        );
+    }
+
+    // --- Tarefa 4: conferência da assinatura e montagem do SignedData ---
+
+    use crate::pades::test_support::{
+        sign_bare_hash_without_digest_info, sign_hash_with_test_key, test_certificate,
+    };
+    use ::cms::cert::CertificateChoices;
+    use ::cms::content_info::{CmsVersion, ContentInfo};
+    use ::cms::signed_data::{SignedData, SignerIdentifier};
+    use der::asn1::Null;
+    use der::{Reader, SliceReader};
+
+    fn attrs_for(digest: &[u8; 32]) -> SignedAttributes {
+        SignedAttributes::build(digest, &test_certificate(), &PA_PADES_AD_RB_V1_3).unwrap()
+    }
+
+    fn sha256_alg() -> AlgorithmIdentifierOwned {
+        AlgorithmIdentifierOwned {
+            oid: SHA256,
+            parameters: None,
+        }
+    }
+
+    #[test]
+    fn accepts_a_signature_made_over_the_attribute_hash() {
+        let attrs = attrs_for(&[0xAB; 32]);
+        let sig = sign_hash_with_test_key(&attrs.sha256().unwrap());
+        assert_eq!(sig.len(), 256);
+        verify_raw_signature(&test_certificate(), &attrs.der().unwrap(), &sig).unwrap();
+    }
+
+    #[test]
+    fn rejects_a_signature_over_other_bytes() {
+        let attrs = attrs_for(&[0xAB; 32]);
+        let other = attrs_for(&[0xCD; 32]);
+        let sig = sign_hash_with_test_key(&other.sha256().unwrap());
+        assert!(matches!(
+            verify_raw_signature(&test_certificate(), &attrs.der().unwrap(), &sig),
+            Err(PadesError::SignatureMismatch)
+        ));
+    }
+
+    #[test]
+    fn rejects_a_signature_of_the_bare_hash_without_digest_info() {
+        let attrs = attrs_for(&[0xAB; 32]);
+        let der = attrs.der().unwrap();
+        let cert = test_certificate();
+        // RSA válido, mas sobre o hash "cru" (sem o prefixo DigestInfo).
+        let bare = sign_bare_hash_without_digest_info(&attrs.sha256().unwrap());
+        assert!(matches!(
+            verify_raw_signature(&cert, &der, &bare),
+            Err(PadesError::SignatureMismatch)
+        ));
+        // 256 bytes quaisquer.
+        let noise: Vec<u8> = (0..=255u8).map(|i| i.wrapping_mul(97) ^ 0x5A).collect();
+        assert!(matches!(
+            verify_raw_signature(&cert, &der, &noise),
+            Err(PadesError::SignatureMismatch)
+        ));
+    }
+
+    #[test]
+    fn rejects_non_rsa_or_truncated_signatures() {
+        let attrs = attrs_for(&[0xAB; 32]);
+        let cert = test_certificate();
+        let der = attrs.der().unwrap();
+        for sig in [vec![0x42; 10], vec![], vec![0xFF; 512]] {
+            assert!(matches!(
+                verify_raw_signature(&cert, &der, &sig),
+                Err(PadesError::SignatureMismatch)
+            ));
+        }
+    }
+
+    #[test]
+    fn rejects_certificates_without_an_rsa_key() {
+        let mut parsed = test_certificate().parsed().clone();
+        // id-ecPublicKey: a chave deixa de ser RSA.
+        parsed.tbs_certificate.subject_public_key_info.algorithm.oid =
+            ObjectIdentifier::new_unwrap("1.2.840.10045.2.1");
+        let ec = SignerCertificate::from_der(&parsed.to_der().unwrap()).unwrap();
+        let attrs = attrs_for(&[0xAB; 32]);
+        let sig = sign_hash_with_test_key(&attrs.sha256().unwrap());
+        assert!(matches!(
+            verify_raw_signature(&ec, &attrs.der().unwrap(), &sig),
+            Err(PadesError::UnsupportedKey)
+        ));
+    }
+
+    #[test]
+    fn assembled_cms_round_trips() {
+        let cert = test_certificate();
+        let attrs = attrs_for(&[0xAB; 32]);
+        let attrs_der = attrs.der().unwrap();
+        let sig = sign_hash_with_test_key(&attrs.sha256().unwrap());
+
+        let content_info = ContentInfo::from_der(&assemble(attrs, &sig, &cert).unwrap()).unwrap();
+        assert_eq!(content_info.content_type, ID_SIGNED_DATA);
+        let signed_data: SignedData = content_info.content.decode_as().unwrap();
+
+        assert_eq!(signed_data.version, CmsVersion::V1);
+        assert_eq!(signed_data.digest_algorithms.as_slice(), &[sha256_alg()]);
+        assert_eq!(signed_data.encap_content_info.econtent_type, ID_DATA);
+        assert!(signed_data.encap_content_info.econtent.is_none());
+        assert!(signed_data.crls.is_none());
+
+        let certs = signed_data.certificates.expect("certificates presente");
+        assert_eq!(certs.0.len(), 1);
+        match certs.0.get(0).unwrap() {
+            CertificateChoices::Certificate(c) => assert_eq!(c.to_der().unwrap(), cert.der()),
+            other => panic!("esperava um Certificate, veio {other:?}"),
+        }
+
+        assert_eq!(signed_data.signer_infos.0.len(), 1);
+        let si = signed_data.signer_infos.0.get(0).unwrap();
+        assert_eq!(si.version, CmsVersion::V1);
+        let tbs = &cert.parsed().tbs_certificate;
+        match &si.sid {
+            SignerIdentifier::IssuerAndSerialNumber(ias) => {
+                assert_eq!(ias.issuer, tbs.issuer);
+                assert_eq!(ias.serial_number, tbs.serial_number);
+            }
+            other => panic!("esperava IssuerAndSerialNumber, veio {other:?}"),
+        }
+        assert_eq!(si.digest_alg, sha256_alg());
+        let signed_attrs = si.signed_attrs.as_ref().expect("signed_attrs presente");
+        assert_eq!(signed_attrs.len(), 4);
+        assert_eq!(signed_attrs.to_der().unwrap(), attrs_der);
+        assert_eq!(si.signature_algorithm.oid, SHA256_WITH_RSA);
+        assert_eq!(
+            si.signature_algorithm.parameters,
+            Some(der::Any::from(Null))
+        );
+        assert_eq!(si.signature.as_bytes(), sig.as_slice());
+        assert!(si.unsigned_attrs.is_none());
+
+        // O que foi embutido confere de ponta a ponta.
+        verify_raw_signature(
+            &cert,
+            &signed_attrs.to_der().unwrap(),
+            si.signature.as_bytes(),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn assemble_refuses_a_signature_that_does_not_match() {
+        let cert = test_certificate();
+        let attrs = attrs_for(&[0xAB; 32]);
+        assert!(matches!(
+            assemble(attrs, &[0u8; 256], &cert),
+            Err(PadesError::SignatureMismatch)
+        ));
+    }
+
+    /// `SetOfVec` ordena ao **decodificar**, então os testes que decodificam
+    /// não percebem se `der()` sair fora de ordem. Aqui andamos pelos TLVs
+    /// crus: cada atributo deve vir estritamente depois do anterior (DER),
+    /// e a ordem deve ser a da referência da Valid.
+    #[test]
+    fn signed_attributes_der_is_in_strict_der_order() {
+        let der = attrs_for(&[0xAB; 32]).der().unwrap();
+        let outer = der::AnyRef::from_der(&der).unwrap();
+        assert_eq!(outer.tag(), der::Tag::Set);
+        let mut reader = SliceReader::new(outer.value()).unwrap();
+        let mut elements: Vec<&[u8]> = Vec::new();
+        while !reader.is_finished() {
+            elements.push(reader.tlv_bytes().unwrap());
+        }
+        assert_eq!(elements.len(), 4);
+        for pair in elements.windows(2) {
+            assert!(pair[0] < pair[1], "SET OF fora da ordem DER");
+        }
+        let oids: Vec<ObjectIdentifier> = elements
+            .iter()
+            .map(|e| Attribute::from_der(e).unwrap().oid)
+            .collect();
+        assert_eq!(
+            oids,
+            [
+                CONTENT_TYPE,
+                MESSAGE_DIGEST,
+                SIG_POLICY_ID,
+                SIGNING_CERTIFICATE_V2
+            ]
         );
     }
 }
