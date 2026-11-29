@@ -1,6 +1,8 @@
 //! PAdES (PDF Advanced Electronic Signatures) no perfil AD-RB da ICP-Brasil.
 
 mod cert;
+#[cfg_attr(not(test), allow(dead_code))] // usado a partir da Tarefa 6
+mod cms;
 pub mod policy;
 
 pub use cert::SignerCertificate;

@@ -739,3 +739,53 @@ fields). The test `debug_hides_the_subject_and_its_cpf` guards it.
 `#[cfg_attr(not(test), allow(dead_code))]` on `parsed()` silences "never used"
 only in the non-test build, until Task 6 uses it; `cfg_attr(cond, attr)` applies
 `attr` only when `cond` holds.
+
+## Bird ID — Task 3 — Signed attributes (DER)
+
+### `#[derive(Sequence)]`
+`#[derive(Clone, Debug, PartialEq, Eq, Sequence)] struct IssuerSerial { issuer: GeneralNames, serial_number: SerialNumber }`
+generates both `Encode` and `Decode` for an ASN.1 `SEQUENCE`: the fields are
+encoded in declaration order, so the struct *is* the ASN.1 definition. Field
+names are free (`serial_number` for `serialNumber`); only order and types matter.
+
+### `OPTIONAL` and `DEFAULT` become `Option<T>` (or vanish)
+`issuer_serial: Option<IssuerSerial>` — `None` is simply not written.
+`ESSCertIDv2.hashAlgorithm` is `DEFAULT id-sha256`, and DER forbids encoding a
+value equal to its DEFAULT, so for SHA-256 the field never appears: our
+`EssCertIdV2` has no such field at all. (A struct that also accepted other hash
+algorithms would need `#[asn1(default = ...)]`.)
+
+### `SET OF` is sorted in DER
+DER requires the elements of a `SET OF` sorted by their encoded bytes.
+`SetOfVec::try_from(attrs)` sorts on construction, so the order we write the
+four attributes in `build` doesn't matter. The output order (contentType,
+messageDigest, sigPolicyId, signingCertificateV2) matches the Valid reference.
+
+### OIDs as constants
+`const SIG_POLICY_ID: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.9.16.2.15");`
+— `new_unwrap` is a `const fn`: an invalid string fails **at compile time**.
+The policy OID comes from a `&'static str` field at runtime, so there we use
+the fallible `ObjectIdentifier::new(policy.oid)` and map the error.
+
+### Implicit tags: why the signed bytes start with `0x31`
+Inside `SignerInfo` the attributes are `[0] IMPLICIT SET OF Attribute`, written
+with tag `0xA0` (implicit = the context tag *replaces* the `SET` tag). RFC 5652
+§5.4 says the signature covers the *explicit* `SET OF` encoding, so
+`SignedAttributes::der()` encodes the plain `SetOfVec` (tag `0x31`) and
+`sha256()` hashes that. `GeneralName::DirectoryName` is the opposite case:
+`Name` is a CHOICE, which cannot be tagged implicitly, so `[4]` is EXPLICIT
+(wraps the `SEQUENCE`) — `openssl asn1parse` shows `cont [ 4 ]` then `SEQUENCE`.
+
+### `Any` vs `AnyRef<'a>`
+An attribute value is `ANY`. `AnyRef<'a>` *borrows* its bytes from the input
+buffer (zero-copy decoding, tied to lifetime `'a`); `Any` *owns* a `Vec<u8>`.
+We build values from temporaries, so we need the owned one:
+`Any::encode_from(&uri)` (it requires `Tagged + EncodeValue`, i.e. "knows its
+tag and can write its value", which is why `attribute` takes
+`value: &(impl Tagged + EncodeValue)`). Going back: `any.decode_as::<OctetString>()`.
+
+### Byte-identical test as the oracle
+`sig_policy_id_is_byte_identical_to_the_valid_reference` compares our
+`SignaturePolicyId::to_der()` with the hex bytes cut from a PDF signed by Valid.
+If it ever fails, `openssl asn1parse -inform DER` on both sides shows where the
+TLV trees diverge.
