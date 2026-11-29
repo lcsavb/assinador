@@ -1159,3 +1159,96 @@ signature. `Approved` only means "well-formed and coherent". The real proof is
 `exchange`: only Bird ID accepts a genuine JWT on `oauth/token` (a forged one
 gets 401 → `Unauthorized`), and the CPF it returns must match the one we
 started with (`HolderMismatch` otherwise, including when no CPF comes back).
+
+## Bird ID — Task 11 — `BirdIdSigner` as `DocumentSigningPort` + dispatcher
+
+### A struct that borrows: `BirdIdHashSigner<'a>`
+```rust
+struct BirdIdHashSigner<'a> {
+    client: &'a BirdIdClient,
+    token: &'a str,
+    alias: &'a str,
+    modulus_len: usize,
+}
+```
+
+`pades::sign_documents` needs "something that signs hashes" (`&dyn
+RawHashSigner`). The Bird ID one only lives for the duration of one
+`sign_documents` call, so instead of cloning the HTTP client, the access token
+and the alias into an owned struct, it **borrows** them. The lifetime `'a`
+says "this struct cannot outlive the things it points to": the compiler
+refuses any code that would keep a `BirdIdHashSigner` after
+`access_token` or the chosen `alias` are gone (for instance, storing it in a
+field of `BirdIdSigner` or returning it). In the `impl` we write
+`impl RawHashSigner for BirdIdHashSigner<'_>`: `'_` means "any lifetime, I
+don't need to name it".
+
+### Choosing the certificate with iterator adapters and `max_by_key`
+```rust
+let chosen = readable
+    .filter(|(_, _, certificate)| certificate.is_valid_at(now) && certificate.has_rsa_key())
+    .max_by_key(|(_, _, certificate)| certificate.not_after());
+```
+
+`readable` is itself a lazy iterator (`enumerate` + `filter_map` that parses
+each PEM and drops the unreadable ones). `max_by_key` consumes it and returns
+`Option<item>`: `None` when nothing passed the filter, which becomes the
+`ProviderError("Nenhum certificado válido encontrado no Bird ID")`. This is
+the critical rule: Bird ID signs with an **expired** certificate without
+complaining, so we never send it an alias we did not check ourselves.
+`SystemTime` implements `Ord`, so `not_after()` works as a key directly.
+
+### Matching by `id`, not by position
+```rust
+let mut by_id: HashMap<String, String> =
+    signatures.into_iter().map(|s| (s.id, s.raw_signature)).collect();
+requests.iter().map(|r| {
+    let raw = by_id.remove(&r.id).ok_or_else(|| /* ProviderError */)?;
+    decode_raw_signature(&r.id, &raw, self.modulus_len)
+}).collect()
+```
+
+`collect()` builds a `HashMap` from `(key, value)` pairs. Walking the
+**requests** (not the response) gives back the signatures in request order,
+whatever order Bird ID used. `remove` hands over the owned `String` (no
+clone). The final `collect()` into `Result<Vec<_>, _>` stops at the first
+`Err`: a missing id means no PDF at all is returned.
+
+### `impl wiremock::Respond`: a mock that computes its answer
+```rust
+impl Respond for SigningBird {
+    fn respond(&self, request: &Request) -> ResponseTemplate { ... }
+}
+```
+
+A `ResponseTemplate` is a fixed answer; a type that implements `Respond` can
+look at the request first. The test double reads the JSON body, decodes each
+hex hash and **really signs it** with the test key, so the whole chain
+(discovery → selection → PAdES → `/signature` → verification) runs for real.
+Flags (`reversed`, `wrapped`, `drop_last`, `zeros`, `strip_leading_zeros`)
+plus `..Default::default()` (struct update syntax) build each variant.
+
+### Converting errors at the boundary
+```rust
+fn to_doc_err(err: SigningError) -> DocumentSigningError {
+    match err {
+        SigningError::Unauthorized(r) => DocumentSigningError::AuthenticationError(r),
+        SigningError::InsufficientCredits(r) => DocumentSigningError::InsufficientCredits(r),
+        SigningError::NetworkError => DocumentSigningError::NetworkError(err.to_string()),
+        SigningError::Rejected(r) => DocumentSigningError::Rejected(r),
+        other => DocumentSigningError::ProviderError(other.to_string()),
+    }
+}
+```
+
+The client speaks `SigningError`; the port speaks `DocumentSigningError`.
+Each arm **moves** the `Rejection` from one enum to the other (no copy). In the
+`NetworkError` arm `err` is still usable because a unit-variant pattern binds
+nothing. `.map_err(to_doc_err)?` applies it at every call site.
+
+### Left-padding a short RSA signature
+An RSA signature is an integer; serialized, it must have exactly the modulus
+length (256 bytes for RSA-2048). About 1 in 256 signatures starts with `0x00`,
+and a provider may drop it. `decode_raw_signature` puts the zeros back
+(`vec![0; missing]` + `append`); a longer signature is left as is and the
+verification in `assemble` refuses it.

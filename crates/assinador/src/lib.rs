@@ -1,4 +1,4 @@
-//! Assinatura digital de PDFs via VIDaaS e SafeWeb (ICP-Brasil).
+//! Assinatura digital de PDFs via VIDaaS, SafeWeb e Bird ID (ICP-Brasil).
 
 pub mod adapter;
 pub mod birdid;
