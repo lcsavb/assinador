@@ -1252,3 +1252,86 @@ length (256 bytes for RSA-2048). About 1 in 256 signatures starts with `0x00`,
 and a provider may drop it. `decode_raw_signature` puts the zeros back
 (`vec![0; missing]` + `append`); a longer signature is left as is and the
 verification in `assemble` refuses it.
+
+## Bird ID — Task 14 — The live example (`examples/birdid_live.rs`)
+
+### Cargo examples
+A file in `crates/assinador/examples/` is a small program that uses the crate
+**as an outside user would**: it only sees the public API (`use assinador::...`),
+and it may use the crate's normal dependencies *and* its dev-dependencies
+(`tokio`, `tracing-subscriber`). Run it with
+`cargo run -p assinador --example birdid_live -- <args>`; everything after `--`
+goes to the program. `cargo test` and `cargo clippy --all-targets` compile it, so
+it cannot silently rot, but it never runs in CI (it needs the real Bird ID).
+
+Because the example is outside the crate, `#[non_exhaustive]` applies to it:
+`match callback.outcome()` needs a final `_ =>` arm even though today
+`BirdIdOutcome` has only two variants.
+
+### `#[tokio::main]` and `ExitCode`
+```rust
+#[tokio::main]
+async fn main() -> ExitCode {
+    match run().await {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(message) => { eprintln!("erro: {message}"); ExitCode::FAILURE }
+    }
+}
+```
+`main` cannot be `async` by itself: something has to drive the futures. The
+`#[tokio::main]` macro rewrites it into a plain `fn main` that builds a Tokio
+runtime and calls `block_on` on the body. Keeping the logic in
+`async fn run() -> Result<(), String>` lets every step use `?`, and `main` only
+decides the exit code.
+
+### A minimal HTTP server with `tokio::net::TcpListener`
+```rust
+let listener = TcpListener::bind(("127.0.0.1", args.port)).await?;
+let (mut stream, peer) = listener.accept().await?;
+let n = stream.read(&mut chunk).await?;          // AsyncReadExt
+stream.write_all(response.as_bytes()).await;     // AsyncWriteExt
+```
+`bind` opens the port, `accept` waits for the next connection and hands back a
+`TcpStream`. `read`/`write_all` come from the `AsyncReadExt`/`AsyncWriteExt`
+extension traits, which must be imported (`use tokio::io::{...}`) for the
+methods to exist. The example reads until the blank line (`\r\n\r\n`), takes
+`Content-Length` from the headers, reads that many body bytes and answers with
+a fixed `HTTP/1.1 200 OK` + `Connection: close`. That is enough for one webhook;
+a real service uses axum (as `assinador-server` does). The listener is bound
+**before** `begin_authorization`, so a fast callback cannot arrive at a closed
+port.
+
+### Timeouts around futures
+```rust
+let token = timeout(wait, wait_for_callback(&listener, &path, &auth.short_token))
+    .await
+    .map_err(|_| "tempo esgotado ...".to_string())??;
+```
+`tokio::time::timeout` wraps any future and returns `Result<T, Elapsed>`. Here
+`T` is itself a `Result<String, String>`, hence the double `??`: the first `?`
+handles the timeout, the second the error from `wait_for_callback`. The same
+trick (`timeout(READ_TIMEOUT, read_request(..))`) keeps one slow connection
+from blocking the accept loop.
+
+### Match guards
+```rust
+match callback.outcome() {
+    BirdIdOutcome::Approved { short_token: received, token } if received == short_token => return Ok(token),
+    BirdIdOutcome::Approved { .. } => eprintln!("callback ignorado: é de outra autorização"),
+    BirdIdOutcome::Invalid(reason) => eprintln!("callback ignorado: {reason}"),
+    _ => eprintln!("callback ignorado"),
+}
+```
+`if` after a pattern is a *guard*: the arm only matches when the condition is
+true; otherwise matching continues with the next arm. `short_token: received`
+renames the field while destructuring, because `short_token` is already the
+name of the function parameter.
+
+### External checks (`scripts/check_pades.sh`)
+Not Rust, but part of the safety net: `pdfsig` (poppler) validates the ETSI
+sample, and since it does not know `/SubFilter /PBAD.PAdES`, the ICP-Brasil
+sample is checked with `openssl cms -verify` on the CMS and the bytes covered by
+`/ByteRange` (extracted by `scripts/extract_cms.py`). Note that `cargo test`
+runs integration tests with the **crate** directory as the working directory,
+so `PADES_SAMPLES_DIR` must be an absolute path to land in the workspace
+`target/`.
