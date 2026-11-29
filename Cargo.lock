@@ -89,14 +89,17 @@ dependencies = [
 
 [[package]]
 name = "assinador-server"
-version = "0.3.0"
+version = "0.4.1"
 dependencies = [
  "assinador",
  "axum",
  "base64 0.22.1",
+ "lopdf",
  "reqwest",
+ "rsa",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tokio",
  "tracing",
  "tracing-subscriber",

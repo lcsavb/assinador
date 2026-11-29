@@ -212,7 +212,9 @@ Como obter as credenciais:
 [VIDaaS](https://github.com/lcsavb/assinador#cadastro-da-aplicação-no-valid-psc) ·
 [SafeWeb](https://github.com/lcsavb/assinador#cadastro-da-aplicação-na-safeweb)
 (cadastro em [admin-safeid.safeweb.com.br](https://admin-safeid.safeweb.com.br/cadastro);
-requer um certificado em nuvem SafeID). Mudanças de cada versão no
+requer um certificado em nuvem SafeID) ·
+[Bird ID](https://github.com/lcsavb/assinador#cadastro-da-aplicação-no-bird-id)
+(cadastro aberto pela API). Mudanças de cada versão no
 [CHANGELOG](https://github.com/lcsavb/assinador/blob/master/CHANGELOG.md).
 
 ## TLS

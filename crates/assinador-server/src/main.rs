@@ -1,7 +1,9 @@
-//! Microserviço HTTP que expõe a assinatura VIDaaS e SafeWeb.
+//! Microserviço HTTP que expõe a assinatura VIDaaS, SafeWeb e Bird ID.
 
-use assinador::{SafeWebConfig, SafeWebSigner, SigningError, VidaasConfig, VidaasSigner};
-use assinador_server::app::{router, AppState};
+use assinador::{
+    BirdIdConfig, BirdIdSigner, SafeWebConfig, SafeWebSigner, SigningError, VidaasConfig, VidaasSigner,
+};
+use assinador_server::app::{check_birdid_api_token, router, AppState};
 
 /// Lê a configuração de um provedor. Ausente (nenhuma variável definida) vira
 /// `None`; configuração parcial é erro, para não desligar o provedor em silêncio.
@@ -29,20 +31,38 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         SafeWebConfig::from_env,
     )?
     .map(SafeWebSigner::new);
-    if vidaas.is_none() && safeweb.is_none() {
+    let birdid = load(
+        "Bird ID",
+        &[
+            "BIRDID_CLIENT_ID",
+            "BIRDID_CLIENT_SECRET",
+            "BIRDID_CALLBACK_URL",
+            "BIRDID_BASE_URL",
+            "BIRDID_PORTAL_URL",
+        ],
+        BirdIdConfig::from_env,
+    )?
+    .map(BirdIdSigner::new);
+    if vidaas.is_none() && safeweb.is_none() && birdid.is_none() {
         return Err("nenhum provedor configurado: defina VIDAAS_CLIENT_ID/VIDAAS_CLIENT_SECRET \
-                    e/ou SAFEWEB_CLIENT_ID/SAFEWEB_CLIENT_SECRET/SAFEWEB_CALLBACK_URL"
+                    e/ou SAFEWEB_CLIENT_ID/SAFEWEB_CLIENT_SECRET/SAFEWEB_CALLBACK_URL \
+                    e/ou BIRDID_CLIENT_ID/BIRDID_CLIENT_SECRET/BIRDID_CALLBACK_URL"
             .into());
     }
     let api_token = std::env::var("ASSINADOR_API_TOKEN").ok().filter(|t| !t.is_empty());
+    check_birdid_api_token(birdid.is_some(), api_token.as_deref())?;
     tracing::info!(
         vidaas = vidaas.is_some(),
         safeweb = safeweb.is_some(),
+        birdid = birdid.is_some(),
         api_token = api_token.is_some(),
         "provedores configurados"
     );
 
     let mut state = AppState::new(vidaas, safeweb);
+    if let Some(signer) = birdid {
+        state = state.with_birdid(signer);
+    }
     state.api_token = api_token;
 
     let addr = std::env::var("ASSINADOR_BIND").unwrap_or_else(|_| "0.0.0.0:8080".to_string());

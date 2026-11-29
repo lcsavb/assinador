@@ -1388,3 +1388,65 @@ build`/`metadata`), without touching the other entries. The server depends on
 the library by `path = "../assinador"` with no version requirement, so it needs
 no change. No git tag and no `cargo publish` were done: releasing is a separate
 decision.
+
+### A second store instead of a generic one (`birdid_pending.rs`)
+The Bird ID server needs the same "pending → result → consumed once" store as
+SafeWeb, plus a per-entry context (the holder's CPF, needed when the callback
+exchanges the JWT). Making `pending::PendingStore` generic would have touched
+SafeWeb code that must stay byte-for-byte identical, so Bird ID got its own
+`BirdIdPendingStore` and reuses the SafeWeb pieces only by import:
+```rust
+pub use crate::pending::StoreFull;        // re-export: callers see one error type
+use crate::pending::{MAX_PENDING, PENDING_TTL};
+```
+Two details worth noticing:
+- `BirdIdApproval` (holds the access token) deliberately has **no `Debug`**,
+  so `{:?}` cannot leak it into a log; consequently the tests compare with
+  `assert!(a == b)` instead of `assert_eq!`, which needs `Debug` to print the
+  values on failure. `BirdIdPendingKind` (data-free) does derive `Debug`, and
+  `kind()` lets a handler inspect the state without touching the secret.
+- A pattern can bind and test at the same time:
+  `Some(Entry { status: slot @ BirdIdPendingStatus::Pending, cpf, .. })` matches
+  only pending entries, while giving `&mut` access to both the status slot and
+  the CPF (cleared once the result is in).
+
+## Bird ID server — Task 2 — Routes, callback with in-callback exchange
+
+### Optional state plus a chaining constructor
+`AppState::new(vidaas, safeweb)` could not change signature (existing tests call
+it), so Bird ID is switched on with a method that takes `self` by value and
+returns it:
+```rust
+pub fn with_birdid(mut self, signer: BirdIdSigner) -> Self {
+    self.birdid = Some(Arc::new(signer));
+    self
+}
+// AppState::new(None, None).with_birdid(signer)
+```
+Each handler then turns `Option<Arc<BirdIdSigner>>` into a 400 with
+`.ok_or_else(|| ApiError::not_configured("birdid"))?`.
+
+### An async handler that calls out and maps the error with `match`
+The callback awaits `signer.exchange(&token, &cpf)` and picks the HTTP status
+from the error variant. A *match guard* reads a field of the matched value:
+```rust
+Err(SigningError::Rejected(rejection)) if rejection.status >= 500 => /* 502 */,
+Err(err) => /* 401 */,
+```
+
+### Never hold a `Mutex` across `.await`
+`pending_context` returns a **copy** of the CPF and releases the lock inside
+`with_map`; only then does the handler `.await` the network call. Holding a
+`std::sync::MutexGuard` across an `.await` would block every other request
+touching the store (and makes the future `!Send`, which axum rejects).
+
+### Public vs protected routes
+Routes added before `.route_layer(require_token)` get the API-token check;
+the callback is added to the outer `Router` so the Bird can call it without
+our token.
+
+### `std::mem::take` to free a secret
+`drop(std::mem::take(cpf))` swaps an empty `String` into the slot and drops
+the old one, freeing its buffer; `cpf.clear()` would keep the allocation.
+Freed is not wiped: the bytes stay in memory until the allocator reuses them
+(os bytes não são zerados; isso exigiria `zeroize`).
