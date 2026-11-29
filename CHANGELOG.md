@@ -21,7 +21,11 @@ rotas, JSON e textos de erro são os mesmos.
   (401/403/outro 4xx) → 401 com a autorização ainda pendente; falha de rede,
   5xx, 429 ou resposta de token ilegível → 502, também mantendo a pendência;
   titular diferente → 200 e a autorização vira `denied`
-  (`holder_mismatch`). O primeiro resultado vence.
+  (`holder_mismatch`). O primeiro resultado vence. O corpo é lido como JSON
+  **qualquer que seja o `Content-Type`** (corpo ilegível → 400
+  `{"error":"invalid body"}`), limitado a 16 KiB (acima → 413). A troca do JWT
+  roda numa tarefa própria: se quem chamou desconectar no meio, a aprovação
+  não se perde.
 - `GET /v1/birdid/auth/poll?state=` → `pending | approved | denied | expired`
   (nunca traz o token; `denied` vem com `reason`).
 - `POST /v1/birdid/auth/exchange` `{state}` → `{access_token, expires_in}`,
@@ -43,6 +47,10 @@ rotas, JSON e textos de erro são os mesmos.
   `BIRDID_PORTAL_URL`. Ausentes, o Bird ID fica desligado (rotas respondem
   400 `provider_not_configured`); configuração parcial impede o servidor de
   subir, como na SafeWeb.
+- **Bird ID exige `ASSINADOR_API_TOKEN`**: configurado o Bird ID sem ele, o
+  servidor não sobe. O `state` do Bird ID é o `short_token`, que aparece no QR
+  code; sem o token de API, quem visse o QR poderia chamar o `exchange` e levar
+  o access token. Configurações só com VIDaaS e/ou SafeWeb não mudam.
 
 ### Erros novos (só nas rotas do Bird ID)
 
@@ -54,8 +62,9 @@ rotas, JSON e textos de erro são os mesmos.
 
 - `scripts/smoke_test.py --provider birdid` roda o fluxo ao vivo e desenha o
   QR code no terminal.
-- README: seção "Assinando com Bird ID" cobre o servidor e há um guia de
-  [cadastro da aplicação no Bird ID](README.md#cadastro-da-aplicação-no-bird-id).
+- README: seção "Assinando com Bird ID" cobre o servidor e há um guia passo a
+  passo de [cadastro da aplicação no Bird ID](README.md#cadastro-da-aplicação-no-bird-id),
+  com os links da documentação oficial e as diferenças observadas ao vivo.
 
 ## 0.4.0
 

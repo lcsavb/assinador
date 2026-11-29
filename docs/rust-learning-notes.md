@@ -1448,3 +1448,5 @@ our token.
 ### `std::mem::take` to free a secret
 `drop(std::mem::take(cpf))` swaps an empty `String` into the slot and drops
 the old one, freeing its buffer; `cpf.clear()` would keep the allocation.
+Freed is not wiped: the bytes stay in memory until the allocator reuses them
+(os bytes não são zerados; isso exigiria `zeroize`).

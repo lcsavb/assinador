@@ -36,8 +36,11 @@ def check_birdid(r: requests.Response) -> requests.Response:
     if not r.ok:
         try:
             body = r.json()
-            error, detail = body.get("error"), body.get("detail")
         except ValueError:
+            body = None
+        if isinstance(body, dict):
+            error, detail = body.get("error"), body.get("detail")
+        else:
             error, detail = None, r.text
         print(f"      <- HTTP {r.status_code}: error={error} detail={detail}", file=sys.stderr)
         if r.status_code == 402 and error == "insufficient_credits":
