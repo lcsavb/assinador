@@ -15,6 +15,7 @@ tracing = "0.1"
 base64 = "0.22"
 sha2 = "0.10"
 rand = "0.8"
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+# Sem as features padrão: o TLS é escolhido pelas features do crate `assinador`.
+reqwest = { version = "0.13", default-features = false, features = ["json", "form", "query"] }
 tokio = { version = "1", features = ["full"] }
 wiremock = "0.6"

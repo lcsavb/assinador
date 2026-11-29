@@ -2,7 +2,7 @@
 
 Assinatura digital de PDFs via **VIDaaS** ou **SafeWeb** (ICP-Brasil).
 
-- `crates/assinador` — biblioteca Rust (`VidaasSigner`).
+- `crates/assinador` — biblioteca Rust (`VidaasSigner`, `SafeWebSigner`).
 - `crates/assinador-server` — microserviço HTTP que expõe a assinatura para
   **qualquer linguagem** (você fala HTTP/JSON, não Rust).
 
@@ -10,7 +10,11 @@ Como a assinatura exige aprovação do usuário no app do celular (VIDaaS ou
 SafeID), o fluxo tem 4 passos: **iniciar → aprovar no celular → obter token →
 assinar**. O servidor sobe com os provedores cujas variáveis de ambiente
 estiverem definidas (um ou os dois). O passo a passo abaixo é o da VIDaaS; o
-da SafeWeb está em [Assinando com SafeWeb](#assinando-com-safeweb).
+da SafeWeb está em [Assinando com SafeWeb](#assinando-com-safeweb) e o cadastro
+em [Cadastro da aplicação na SafeWeb](#cadastro-da-aplicação-na-safeweb).
+
+> 🆕 **0.3.0** muda o contrato da API (biblioteca e HTTP). Veja o
+> [CHANGELOG](CHANGELOG.md) antes de atualizar.
 
 ---
 
@@ -141,9 +145,24 @@ silêncio. Com `ASSINADOR_API_TOKEN` definido, envie
 `/v1/sign` aceita `provider` (`"vidaas"`, padrão, ou `"safeweb"`). Um provedor
 sem variáveis configuradas responde 400 `provider_not_configured`.
 
-Erros voltam como `{ "error": "...", "detail": "..." }` com o status HTTP
-adequado (400 entrada inválida, 401 não autorizado, 422 PDF assinado inválido,
-502 VIDaaS indisponível). Há também `GET /health`.
+Erros voltam como `{ "error": "<código>", "detail": "<mensagem em português>" }`.
+O `detail` **nunca** repete o corpo da resposta do provedor (pode conter dados
+do titular); traz só o passo e o status, ex.:
+`"Provedor de assinatura recusou client_token (HTTP 503)"`.
+
+| Status | `error` | Quando |
+|---|---|---|
+| 400 | `bad_request` | entrada inválida, ou o provedor respondeu com outro status de erro (inclusive 5xx) no fluxo de autorização |
+| 400 | `provider_error` | o provedor respondeu com status de erro na assinatura (`/v1/sign`) |
+| 400 | `provider_not_configured` | provedor pedido sem variáveis de ambiente |
+| 401 | `unauthorized` | credenciais da aplicação ou token do titular recusados |
+| 401 | `wrong_password` | senha do certificado SafeWeb incorreta (só no `exchange` da SafeWeb) |
+| 422 | `validation_error` | entrada recusada pela validação (ex.: nenhum documento) |
+| 422 | `invalid_signed_document` | o PDF devolvido pelo provedor é inválido |
+| 429 | `too_many_pending` | limite de autorizações SafeWeb simultâneas |
+| 502 | `network_error` | provedor inacessível (falha de rede) |
+
+Há também `GET /health`.
 
 ---
 
@@ -173,7 +192,9 @@ por poll, como na VIDaaS.
 - `push_dispatched: false` significa que a SafeWeb aceitou o pedido mas não
   enviou push — em geral o CPF não tem dispositivo SafeID cadastrado.
 - `cert_password` é a senha do certificado em nuvem; o assinador não a guarda.
-- No passo 3 (`exchange`), `Unauthorized` significa senha do certificado incorreta (ou segundo fator, quando exigido).
+- No passo 3 (`exchange`), 401 `wrong_password` significa senha do certificado
+  incorreta (ou segundo fator, quando exigido): peça a senha de novo. Já 401
+  `unauthorized` indica credenciais da aplicação recusadas, não erro de senha.
 - `lifetime` é a validade do token em segundos (padrão e máximo para pessoa
   física: 7 dias). O `identifier_ca` vale até `expiration_date` (por padrão, a
   validade do certificado): guarde-o e repita só o passo 3 quando o token
@@ -243,6 +264,46 @@ Resposta:
 
 📚 Documentação oficial do Valid PSC:
 [Manual de Integração com VIDaaS — Certificado em Nuvem](https://valid-sa.atlassian.net/wiki/spaces/PDD/pages/958365697/Manual+de+Integra+o+com+VIDaaS+-+Certificado+em+Nuvem).
+
+---
+
+## Cadastro da aplicação na SafeWeb
+
+Obrigatório **uma vez**, para obter `SAFEWEB_CLIENT_ID`/`SAFEWEB_CLIENT_SECRET`
+e cadastrar a URL de callback. Na SafeWeb o produto se chama **API SafeID**
+([página do produto](https://safeweb.com.br/produtos/safeidintegracao)).
+
+1. **Tenha um certificado em nuvem SafeID.** Segundo a SafeWeb, "para utilizar
+   a API SafeID, é necessário possuir um Certificado Digital em nuvem SafeID"
+   (à venda em [safeweb.com.br](https://safeweb.com.br)). Quem vai assinar
+   precisa do app **SafeID** no celular, com esse certificado.
+2. **Crie o usuário no painel administrativo**: o cadastro é gratuito, em
+   [admin-safeid.safeweb.com.br/cadastro](https://admin-safeid.safeweb.com.br/cadastro)
+   ("Teste grátis"). Depois, entre em
+   [admin-safeid.safeweb.com.br/login](https://admin-safeid.safeweb.com.br/login).
+3. **Cadastre a aplicação** no painel, que gera o `client_id` e o
+   `client_secret`. No mesmo cadastro, informe a URL de callback
+   `https://<seu-assinador>/v1/safeweb/callback`: é o valor de
+   `SAFEWEB_CALLBACK_URL` e precisa ser idêntico ao cadastrado.
+4. Suba o servidor com as três variáveis:
+
+   ```bash
+   docker run --rm -p 8080:8080 \
+     -e SAFEWEB_CLIENT_ID=... -e SAFEWEB_CLIENT_SECRET=... \
+     -e SAFEWEB_CALLBACK_URL=https://<seu-assinador>/v1/safeweb/callback \
+     ghcr.io/lcsavb/assinador:latest
+   ```
+
+Sem `SAFEWEB_BASE_URL`, o assinador usa a API de produção da SafeWeb PSC
+(`SAFEWEB_DEFAULT_BASE_URL`). A SafeWeb não documenta publicamente um ambiente
+de homologação; se receber um, aponte `SAFEWEB_BASE_URL` para ele.
+
+📚 Links da SafeWeb:
+[documentação da API PSC](https://pscsafeweb.safewebpss.com.br/Docs/) ·
+[demonstração](https://pscsafeweb.safewebpss.com.br/demonstracao/) ·
+suporte técnico 24/7 pelos canais em [safeweb.com.br](https://safeweb.com.br).
+
+> ⚠️ `client_id`/`client_secret` são credenciais: **nunca** comite no repositório.
 
 ---
 

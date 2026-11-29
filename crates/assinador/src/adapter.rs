@@ -9,6 +9,7 @@ use sha2::Digest;
 use std::sync::Arc;
 
 use crate::client::{DocumentForSignature, SignatureResult, VidaasClient};
+use crate::error::SigningError;
 use crate::port::{DocumentSigningError, DocumentSigningPort, SignedDocument, UnsignedDocument};
 
 pub struct VidaasSigningAdapter {
@@ -44,7 +45,7 @@ impl VidaasSigningAdapter {
     ) -> Result<Vec<u8>, DocumentSigningError> {
         if signature.file_base64_signed.is_empty() {
             return Err(DocumentSigningError::InvalidSignedDocument(format!(
-                "VIDaaS did not return a signed {doc_type} PDF"
+                "A VIDaaS não devolveu o PDF assinado de '{doc_type}'"
             )));
         }
         let cleaned = signature.file_base64_signed.replace("\r\n", "").replace('\n', "");
@@ -52,12 +53,12 @@ impl VidaasSigningAdapter {
             .decode(&cleaned)
             .map_err(|e| {
                 DocumentSigningError::InvalidSignedDocument(format!(
-                    "Failed to decode signed {doc_type} PDF: {e}"
+                    "Falha ao decodificar o PDF assinado de '{doc_type}': {e}"
                 ))
             })?;
         if signed_bytes.len() < 4 || &signed_bytes[0..4] != b"%PDF" {
             return Err(DocumentSigningError::InvalidSignedDocument(format!(
-                "VIDaaS returned invalid {doc_type} PDF"
+                "A VIDaaS devolveu um PDF inválido para '{doc_type}'"
             )));
         }
         Ok(signed_bytes)
@@ -82,11 +83,14 @@ impl DocumentSigningPort for VidaasSigningAdapter {
             .client
             .sign_documents(access_token, vidaas_docs)
             .await
-            .map_err(|e| DocumentSigningError::ProviderError(e.to_string()))?;
+            .map_err(|e| match e {
+                SigningError::Rejected(rejection) => DocumentSigningError::Rejected(rejection),
+                other => DocumentSigningError::ProviderError(other.to_string()),
+            })?;
 
         if response.signatures.len() != documents.len() {
             return Err(DocumentSigningError::ProviderError(format!(
-                "Expected {} signatures from VIDaaS, got {}",
+                "A VIDaaS devolveu {1} assinaturas para {0} documentos",
                 documents.len(),
                 response.signatures.len()
             )));
@@ -100,7 +104,7 @@ impl DocumentSigningPort for VidaasSigningAdapter {
                 .find(|s| &s.id == expected_id)
                 .ok_or_else(|| {
                     DocumentSigningError::ProviderError(format!(
-                        "VIDaaS response missing signature for document '{expected_id}'"
+                        "A VIDaaS não devolveu a assinatura do documento '{expected_id}'"
                     ))
                 })?;
             let signed_bytes = Self::decode_signed_pdf(signature, expected_id)?;
@@ -121,7 +125,7 @@ impl DocumentSigningPort for VidaasSigningAdapter {
 mod tests {
     use super::*;
     use crate::config::VidaasConfig;
-    use wiremock::matchers::{method, path};
+    use wiremock::matchers::{body_json, header, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     #[tokio::test]
@@ -175,5 +179,61 @@ mod tests {
             .await
             .unwrap_err();
         assert!(matches!(err, DocumentSigningError::InvalidSignedDocument(_)));
+    }
+
+    fn adapter_for(server: &MockServer) -> VidaasSigningAdapter {
+        VidaasSigningAdapter::new(Arc::new(VidaasClient::new(VidaasConfig {
+            base_url: server.uri(), client_id: "c".into(), client_secret: "s".into(),
+        })))
+    }
+
+    fn one_pdf() -> Vec<UnsignedDocument> {
+        vec![UnsignedDocument { id: "d1".into(), alias: "receita".into(), pdf_bytes: b"%PDF-1.7\n".to_vec() }]
+    }
+
+    #[tokio::test]
+    async fn signatures_request_has_exact_body() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v0/oauth/signatures"))
+            .and(header("authorization", "Bearer at"))
+            .and(header("content-type", "application/json"))
+            .and(body_json(serde_json::json!({
+                "hashes": [{
+                    "id": "d1",
+                    "alias": "receita",
+                    // SHA-256 de "%PDF-1.7\n", em base64 padrão
+                    "hash": "Bxb5Jkyf4Z9ddFUnYQfz3cwdNJf2PWBomnNViuihv14=",
+                    "hash_algorithm": "2.16.840.1.101.3.4.2.1",
+                    "signature_format": "PAdES_AD_RB",
+                    "base64_content": "JVBERi0xLjcK",
+                    "pdf_signature_page": false
+                }]
+            })))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "signatures": [{ "id": "d1", "raw_signature": "r", "file_base64_signed": "JVBERi0xLjcK" }],
+                "certificate_alias": "alias"
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        adapter_for(&server).sign_documents("at", one_pdf()).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn http_rejection_keeps_body_out_of_display() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v0/oauth/signatures"))
+            .respond_with(ResponseTemplate::new(400).set_body_string("titular 98765432100"))
+            .mount(&server)
+            .await;
+
+        let err = adapter_for(&server).sign_documents("at", one_pdf()).await.unwrap_err();
+        let DocumentSigningError::Rejected(rejection) = &err else { panic!("{err:?}") };
+        assert_eq!(rejection.body, "titular 98765432100");
+        assert_eq!(err.to_string(), "Provedor de assinatura recusou signatures (HTTP 400)");
+        assert!(!format!("{err:?}").contains("98765432100"));
     }
 }

@@ -39,6 +39,7 @@ pub struct CaCallback {
 
 /// Interpretação do callback.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum CaOutcome {
     Approved {
         state: String,
@@ -96,7 +97,7 @@ impl SafeWebSigner {
         let resp = self.client.authorize_ca(cpf, state).await?;
         let push_dispatched = resp.content.unwrap_or(false);
         if !push_dispatched {
-            tracing::warn!(status = ?resp.status, message = ?resp.message, "safeweb accepted authorize-ca but sent no push");
+            tracing::warn!(status = ?resp.status, "safeweb accepted authorize-ca but sent no push");
         }
         Ok(push_dispatched)
     }
@@ -138,8 +139,9 @@ impl SafeWebSigner {
 
 fn to_doc_err(err: SigningError) -> DocumentSigningError {
     match err {
-        SigningError::Unauthorized => DocumentSigningError::AuthenticationError(err.to_string()),
+        SigningError::Unauthorized(rejection) => DocumentSigningError::AuthenticationError(rejection),
         SigningError::NetworkError => DocumentSigningError::NetworkError(err.to_string()),
+        SigningError::Rejected(rejection) => DocumentSigningError::Rejected(rejection),
         other => DocumentSigningError::ProviderError(other.to_string()),
     }
 }
@@ -167,16 +169,12 @@ impl DocumentSigningPort for SafeWebSigner {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wiremock::matchers::{body_partial_json, header, method, path, query_param};
+    use crate::error::tests::capture_logs;
+    use wiremock::matchers::{body_json, header, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     fn signer_for(server: &MockServer) -> SafeWebSigner {
-        SafeWebSigner::new(SafeWebConfig {
-            base_url: server.uri(),
-            client_id: "cid".into(),
-            client_secret: "sec".into(),
-            callback_url: "https://app.example/cb".into(),
-        })
+        SafeWebSigner::new(SafeWebConfig::new(server.uri(), "cid", "sec", "https://app.example/cb"))
     }
 
     #[test]
@@ -200,13 +198,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn authorize_ca_request_has_exact_body() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/authorize-ca"))
+            .and(header("content-type", "application/json"))
+            .and(body_json(serde_json::json!({
+                "client_id": "cid",
+                "login_hint": "12345678900",
+                "redirect_uri": "https://app.example/cb",
+                "state": "st-1"
+            })))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"status": 200, "content": false})))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let dispatched = signer_for(&server).authorize_with_state("12345678900", "st-1").await.unwrap();
+        assert!(!dispatched);
+    }
+
+    #[tokio::test]
     async fn begin_authorization_sends_callback_and_reports_push() {
         let server = MockServer::start().await;
         Mock::given(method("POST"))
             .and(path("/authorize-ca"))
-            .and(body_partial_json(serde_json::json!({
-                "client_id": "cid", "login_hint": "12345678900", "redirect_uri": "https://app.example/cb"
-            })))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"status": 200, "content": true})))
             .mount(&server)
             .await;
@@ -221,16 +236,25 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn exchange_concatenates_identifier_and_password() {
+    async fn pwd_authorize_request_has_exact_body() {
         let server = MockServer::start().await;
         Mock::given(method("POST"))
             .and(path("/pwd_authorize"))
-            .and(body_partial_json(serde_json::json!({
-                "grant_type": "password", "username": "123", "password": "ICA1234", "scope": "signature_session", "lifetime": 3600
+            .and(header("content-type", "application/json"))
+            // A senha é identifierCA + senha do certificado.
+            .and(body_json(serde_json::json!({
+                "grant_type": "password",
+                "client_id": "cid",
+                "client_secret": "sec",
+                "username": "123",
+                "password": "ICA1234",
+                "lifetime": 3600,
+                "scope": "signature_session"
             })))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
                 "access_token": "tok", "token_type": "Bearer", "expires_in": 3600
             })))
+            .expect(1)
             .mount(&server)
             .await;
         let token = signer_for(&server).exchange("123", "ICA", "1234", 3600).await.unwrap();
@@ -252,61 +276,174 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn wrong_password_maps_to_unauthorized() {
-        let err = exchange_with_error_body(400, serde_json::json!({"message": "Verifique sua senha e tente novamente."})).await;
-        assert!(matches!(err, SigningError::Unauthorized), "{err:?}");
+    async fn wrong_password_keeps_the_rejection() {
+        let body = serde_json::json!({"message": "Verifique sua senha e tente novamente."});
+        let err = exchange_with_error_body(400, body.clone()).await;
+        let SigningError::WrongPassword(rejection) = &err else { panic!("{err:?}") };
+        assert_eq!((rejection.step, rejection.status), ("pwd_authorize", 400));
+        assert_eq!(rejection.body, body.to_string());
+        assert_eq!(err.to_string(), "Senha do certificado incorreta");
     }
 
     #[tokio::test]
-    async fn second_factor_message_maps_to_unauthorized() {
+    async fn wrong_password_wins_over_an_unauthorized_status() {
+        let err = exchange_with_error_body(401, serde_json::json!({"message": "Verifique sua senha e tente novamente."})).await;
+        assert!(matches!(err, SigningError::WrongPassword(_)), "{err:?}");
+    }
+
+    #[tokio::test]
+    async fn second_factor_message_is_a_wrong_password() {
         let err = exchange_with_error_body(
             400,
             serde_json::json!({"message": "Verifique o segundo fator de autenticação concatenado com a senha e tente novamente."}),
         )
         .await;
-        assert!(matches!(err, SigningError::Unauthorized), "{err:?}");
+        assert!(matches!(err, SigningError::WrongPassword(_)), "{err:?}");
     }
 
     #[tokio::test]
-    async fn other_pwd_authorize_errors_stay_bad_request() {
-        let err = exchange_with_error_body(400, serde_json::json!({"message": "client inválido"})).await;
-        assert!(matches!(err, SigningError::BadRequest(_)), "{err:?}");
+    async fn refused_client_on_pwd_authorize_is_unauthorized_not_a_wrong_password() {
+        let err = exchange_with_error_body(401, serde_json::json!({"message": "client bloqueado"})).await;
+        let SigningError::Unauthorized(rejection) = &err else { panic!("{err:?}") };
+        assert_eq!((rejection.step, rejection.status), ("pwd_authorize", 401));
+        assert!(rejection.body.contains("client bloqueado"));
     }
 
+    #[tokio::test]
+    async fn other_pwd_authorize_errors_are_rejected() {
+        let err = exchange_with_error_body(400, serde_json::json!({"message": "client inválido"})).await;
+        assert!(matches!(&err, SigningError::Rejected(r) if r.step == "pwd_authorize" && r.status == 400), "{err:?}");
+    }
+
+    // Formato exato de start/apply/finish: a SafeWeb não tem homologação, então
+    // estes testes são a única rede antes da produção.
     #[tokio::test]
     async fn signs_via_pades_start_apply_finish() {
         let server = MockServer::start().await;
-        Mock::given(method("POST")).and(path("/pades-signature/start")).and(header("authorization", "Bearer at"))
+        Mock::given(method("POST")).and(path("/pades-signature/start"))
+            .and(header("authorization", "Bearer at"))
+            .and(header("content-type", "application/json"))
+            .and(body_json(serde_json::json!({"file": {"content": "JVBERg=="}})))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"id": "doc-x"})))
+            .expect(1)
             .mount(&server).await;
         Mock::given(method("POST")).and(path("/pades-signature/apply"))
-            .and(body_partial_json(serde_json::json!({"id": "doc-x", "alias": "receita", "signature_policy": 0})))
+            .and(header("authorization", "Bearer at"))
+            .and(header("content-type", "application/json"))
+            // sem `annotations`: nenhum carimbo visível
+            .and(body_json(serde_json::json!({"id": "doc-x", "signature_policy": 0, "alias": "receita"})))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"certificate_alias": "x"})))
             .expect(1)
             .mount(&server).await;
         // base64 de "%PDF-1.7\n", com quebra de linha como a SafeWeb pode enviar
-        Mock::given(method("GET")).and(path("/pades-signature/finish")).and(query_param("documentId", "doc-x"))
+        Mock::given(method("GET")).and(path("/pades-signature/finish"))
+            .and(header("authorization", "Bearer at"))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"content": "JVBERi0x\r\nLjcK"})))
+            .expect(1)
             .mount(&server).await;
 
-        let signed = signer_for(&server)
-            .sign_documents("at", vec![UnsignedDocument { id: "d1".into(), alias: "receita".into(), pdf_bytes: b"%PDF".to_vec() }])
-            .await
-            .unwrap();
+        let (signed, logs) = capture_logs(
+            signer_for(&server).sign_documents("at", vec![UnsignedDocument { id: "d1".into(), alias: "receita".into(), pdf_bytes: b"%PDF".to_vec() }]),
+        )
+        .await;
+        let signed = signed.unwrap();
         assert_eq!(signed[0].id, "d1");
         assert_eq!(signed[0].signed_pdf_bytes, b"%PDF-1.7\n");
+
+        let requests = server.received_requests().await.unwrap();
+        let finish = requests.iter().find(|r| r.url.path() == "/pades-signature/finish").unwrap();
+        assert_eq!(finish.url.query(), Some("documentId=doc-x"));
+        // O runbook de documentos órfãos depende do document_id de cada passo.
+        assert_eq!(logs.matches("document_id=doc-x").count(), 3, "{logs}");
+    }
+
+    /// Falha no passo `failing` (start, apply ou finish) com um corpo que traz
+    /// um CPF; os passos anteriores respondem com sucesso.
+    async fn sign_failing_at(failing: &'static str) -> (DocumentSigningError, String) {
+        let server = MockServer::start().await;
+        let ok = [
+            ("POST", "start", serde_json::json!({"id": "doc-x"})),
+            ("POST", "apply", serde_json::json!({})),
+            ("GET", "finish", serde_json::json!({"content": "JVBERg=="})),
+        ];
+        for (verb, step, body) in ok {
+            let response = if step == failing {
+                ResponseTemplate::new(500).set_body_string(REJECTION_BODY)
+            } else {
+                ResponseTemplate::new(200).set_body_json(body)
+            };
+            Mock::given(method(verb))
+                .and(path(format!("/pades-signature/{step}")))
+                .respond_with(response)
+                .mount(&server)
+                .await;
+            if step == failing {
+                break;
+            }
+        }
+        let doc = UnsignedDocument { id: "d1".into(), alias: "a".into(), pdf_bytes: b"%PDF".to_vec() };
+        let (result, logs) = capture_logs(signer_for(&server).sign_documents("at", vec![doc])).await;
+        (result.unwrap_err(), logs)
+    }
+
+    const REJECTION_BODY: &str = r#"{"message":"titular 98765432100 recusado"}"#;
+
+    #[tokio::test]
+    async fn pades_rejections_keep_body_out_of_messages_and_logs() {
+        for step in ["start", "apply", "finish"] {
+            let (err, logs) = sign_failing_at(step).await;
+            let DocumentSigningError::Rejected(rejection) = &err else { panic!("{step}: {err:?}") };
+            assert_eq!(rejection.step, format!("pades-signature/{step}"));
+            assert_eq!((rejection.status, rejection.body.as_str()), (500, REJECTION_BODY));
+            assert_eq!(
+                err.to_string(),
+                format!("Provedor de assinatura recusou pades-signature/{step} (HTTP 500)")
+            );
+            for text in [format!("{err:?}"), logs] {
+                assert!(!text.contains("98765432100"), "{step}: {text}");
+            }
+        }
     }
 
     #[tokio::test]
-    async fn expired_token_maps_to_authentication_error() {
+    async fn authorization_rejections_keep_body_out_of_messages_and_logs() {
+        let server = MockServer::start().await;
+        Mock::given(wiremock::matchers::any())
+            .respond_with(ResponseTemplate::new(500).set_body_string(REJECTION_BODY))
+            .mount(&server)
+            .await;
+        let signer = signer_for(&server);
+        let (errors, logs) = capture_logs(async {
+            let authorize = signer.begin_authorization("12345678900").await.err().unwrap();
+            let exchange = signer.exchange("12345678900", "ICA", "senha", 60).await.err().unwrap();
+            [authorize, exchange]
+        })
+        .await;
+        for (err, step) in errors.iter().zip(["authorize-ca", "pwd_authorize"]) {
+            let SigningError::Rejected(rejection) = err else { panic!("{step}: {err:?}") };
+            assert_eq!((rejection.step, rejection.body.as_str()), (step, REJECTION_BODY));
+            for text in [err.to_string(), format!("{err:?}")] {
+                assert!(!text.contains("98765432100"), "{text}");
+            }
+        }
+        assert!(logs.contains("body_len") && !logs.contains("98765432100"), "{logs}");
+    }
+
+    #[tokio::test]
+    async fn expired_token_maps_to_authentication_error_with_the_body() {
         let server = MockServer::start().await;
         Mock::given(method("POST")).and(path("/pades-signature/start"))
-            .respond_with(ResponseTemplate::new(401))
+            .respond_with(ResponseTemplate::new(401).set_body_string(REJECTION_BODY))
             .mount(&server).await;
         let err = signer_for(&server)
             .sign_documents("old", vec![UnsignedDocument { id: "d1".into(), alias: "a".into(), pdf_bytes: b"%PDF".to_vec() }])
             .await
             .unwrap_err();
-        assert!(matches!(err, DocumentSigningError::AuthenticationError(_)));
+        let DocumentSigningError::AuthenticationError(rejection) = &err else { panic!("{err:?}") };
+        assert_eq!((rejection.step, rejection.status), ("pades-signature/start", 401));
+        assert_eq!(rejection.body, REJECTION_BODY);
+        for text in [err.to_string(), format!("{err:?}")] {
+            assert!(!text.contains("98765432100"), "{text}");
+        }
     }
 }

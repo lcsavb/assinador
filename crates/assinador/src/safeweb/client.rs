@@ -13,7 +13,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use super::config::SafeWebConfig;
-use crate::error::SigningError;
+use crate::error::{Rejection, SigningError};
 
 #[derive(Clone)]
 pub struct SafeWebClient {
@@ -103,30 +103,32 @@ impl SafeWebClient {
         format!("{}/{}", self.config.base_url.trim_end_matches('/'), path)
     }
 
-    /// Envia a requisição e desserializa a resposta, mapeando erros HTTP.
+    /// Envia a requisição e desserializa a resposta, mapeando erros HTTP:
+    /// senha errada em `pwd_authorize` vira `WrongPassword`, 401/403 viram
+    /// `Unauthorized` e os demais, `Rejected`. Todos levam a `Rejection`, com o
+    /// corpo fora da mensagem e dos logs.
     async fn send<T: DeserializeOwned>(
         &self,
         req: reqwest::RequestBuilder,
-        step: &str,
+        step: &'static str,
     ) -> Result<T, SigningError> {
-        let resp = req.send().await.map_err(|e| {
-            tracing::error!(step, error = %e, "safeweb request failed");
-            SigningError::NetworkError
-        })?;
+        let resp = req.send().await.map_err(|e| SigningError::network(step, e))?;
         let status = resp.status();
         let body = resp.text().await.unwrap_or_default();
         if !status.is_success() {
-            // O corpo da SafeWeb fica só no log do servidor (truncado): as
-            // rotas podem ser públicas e o corpo pode trazer dados do titular.
-            let snippet: String = body.chars().take(500).collect();
-            tracing::error!(step, %status, body = %snippet, "safeweb returned non-success");
-            if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
-                return Err(SigningError::Unauthorized);
-            }
-            return Err(SigningError::BadRequest(format!("SafeWeb recusou {step} (HTTP {status})")));
+            let wrong_password = step == "pwd_authorize" && is_wrong_password_message(&body);
+            let rejection = Rejection::logged(step, status, body);
+            return Err(match status {
+                _ if wrong_password => SigningError::WrongPassword(rejection),
+                reqwest::StatusCode::UNAUTHORIZED | reqwest::StatusCode::FORBIDDEN => {
+                    SigningError::Unauthorized(rejection)
+                }
+                _ => SigningError::Rejected(rejection),
+            });
         }
         serde_json::from_str(&body).map_err(|e| {
-            tracing::error!(step, error = %e, "safeweb response parse error");
+            // O `Display` do serde_json pode citar valores do corpo.
+            tracing::warn!(step, category = ?e.classify(), body_len = body.len(), "safeweb response parse error");
             SigningError::BadRequest(format!("Resposta inválida da SafeWeb em {step}"))
         })
     }
@@ -160,29 +162,7 @@ impl SafeWebClient {
             lifetime,
             scope: "signature_session",
         };
-        let step = "pwd_authorize";
-        let resp = self.client.post(self.url(step)).json(&body).send().await.map_err(|e| {
-            tracing::error!(step, error = %e, "safeweb request failed");
-            SigningError::NetworkError
-        })?;
-        let status = resp.status();
-        let text = resp.text().await.unwrap_or_default();
-        if !status.is_success() {
-            // O corpo só vai para o log (truncado), nunca para o erro devolvido.
-            let snippet: String = text.chars().take(500).collect();
-            tracing::error!(step, %status, body = %snippet, "safeweb returned non-success");
-            if status == reqwest::StatusCode::UNAUTHORIZED
-                || status == reqwest::StatusCode::FORBIDDEN
-                || is_wrong_password_message(&text)
-            {
-                return Err(SigningError::Unauthorized);
-            }
-            return Err(SigningError::BadRequest(format!("SafeWeb recusou {step} (HTTP {status})")));
-        }
-        serde_json::from_str(&text).map_err(|e| {
-            tracing::error!(step, error = %e, "safeweb response parse error");
-            SigningError::BadRequest(format!("Resposta inválida da SafeWeb em {step}"))
-        })
+        self.send(self.client.post(self.url("pwd_authorize")).json(&body), "pwd_authorize").await
     }
 
     /// `POST /pades-signature/start` — envia o PDF.
@@ -191,7 +171,9 @@ impl SafeWebClient {
             file: PadesFileContent { content: base64::engine::general_purpose::STANDARD.encode(pdf) },
         };
         let req = self.client.post(self.url("pades-signature/start")).bearer_auth(access_token).json(&body);
-        self.send(req, "pades-signature/start").await
+        let started: PadesStartResponse = self.send(req, "pades-signature/start").await?;
+        tracing::info!(document_id = %started.id, "safeweb pades start ok");
+        Ok(started)
     }
 
     /// `POST /pades-signature/apply` — aplica a assinatura (sem carimbo visível).
@@ -204,7 +186,9 @@ impl SafeWebClient {
     ) -> Result<(), SigningError> {
         let body = PadesApplyRequest { id: document_id, signature_policy, alias };
         let req = self.client.post(self.url("pades-signature/apply")).bearer_auth(access_token).json(&body);
-        self.send::<serde_json::Value>(req, "pades-signature/apply").await.map(|_| ())
+        self.send::<serde_json::Value>(req, "pades-signature/apply").await?;
+        tracing::info!(document_id = %document_id, "safeweb pades apply ok");
+        Ok(())
     }
 
     /// `GET /pades-signature/finish?documentId=...` — recupera o PDF assinado (base64).
@@ -214,6 +198,8 @@ impl SafeWebClient {
             .get(self.url("pades-signature/finish"))
             .query(&[("documentId", document_id)])
             .bearer_auth(access_token);
-        self.send(req, "pades-signature/finish").await
+        let finished = self.send(req, "pades-signature/finish").await?;
+        tracing::info!(document_id = %document_id, "safeweb pades finish ok");
+        Ok(finished)
     }
 }

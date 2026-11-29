@@ -22,6 +22,7 @@ pub struct PushAuthorization {
 
 /// Estado da aprovação push. Quando aprovado, carrega o `authorization_token`
 /// que deve ser trocado pelo access token (NÃO o `code` original do push).
+#[non_exhaustive]
 pub enum Approval {
     Pending,
     Approved { authorization_token: String },
@@ -51,9 +52,14 @@ impl VidaasSigner {
     }
 
     /// Passo 1 — dispara a autorização push no celular do usuário.
-    pub async fn begin_authorization(&self, cpf: &str) -> Result<PushAuthorization, SigningError> {
+    /// `lifetime_secs` é a validade pedida para o token (máx. 7 dias, 604800).
+    pub async fn begin_authorization(
+        &self,
+        cpf: &str,
+        lifetime_secs: u32,
+    ) -> Result<PushAuthorization, SigningError> {
         let verifier = generate_code_verifier();
-        let code = self.client.create_push_authorization(cpf, &verifier).await?;
+        let code = self.client.create_push_authorization(cpf, &verifier, lifetime_secs).await?;
         Ok(PushAuthorization { code, verifier })
     }
 
@@ -147,7 +153,7 @@ mod tests {
             .mount(&server).await;
 
         let signer = signer_for(&server);
-        let auth = signer.begin_authorization("12345678900").await.unwrap();
+        let auth = signer.begin_authorization("12345678900", 604800).await.unwrap();
         assert_eq!(auth.code, "push-code");
         let authorization_token = match signer.poll(&auth.code).await.unwrap() {
             Approval::Approved { authorization_token } => authorization_token,
