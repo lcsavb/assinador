@@ -693,3 +693,112 @@ async fn tokens_never_reach_error_details() {
         }
     }
 }
+
+/// POST cru no callback (sem o token de API), com `Content-Type` à escolha.
+async fn raw_callback(base: &str, content_type: &str, body: Vec<u8>) -> (u16, Value) {
+    let resp = reqwest::Client::new()
+        .post(format!("{base}/v1/birdid/callback"))
+        .header("content-type", content_type)
+        .body(body)
+        .send()
+        .await
+        .unwrap();
+    (
+        resp.status().as_u16(),
+        resp.json().await.unwrap_or(Value::Null),
+    )
+}
+
+#[tokio::test]
+async fn callback_accepts_json_body_under_any_content_type() {
+    let bird = MockServer::start().await;
+    mount_token(&bird, CPF).await;
+    let client = started(&bird).await;
+
+    let body = json!({ "token": fake_jwt("st-1"), "short_token": "st-1" }).to_string();
+    let (status, resp) = raw_callback(&client.base, "text/plain", body.into_bytes()).await;
+    assert_eq!(status, 200, "{resp}");
+    assert_eq!(resp["status"], "ok");
+    assert_eq!(client.poll_status("st-1").await, "approved");
+}
+
+#[tokio::test]
+async fn callback_with_unreadable_body_is_400_and_calls_nothing() {
+    let bird = MockServer::start().await;
+    mount_token_for(&bird, &fake_jwt("st-1"), CPF, "at-1", 0).await;
+    let client = started(&bird).await;
+
+    for (content_type, body) in [
+        ("text/plain", &b"isto nao e json"[..]),
+        ("application/json", &b"{\"token\":"[..]),
+        ("application/json", &b""[..]),
+    ] {
+        let (status, resp) = raw_callback(&client.base, content_type, body.to_vec()).await;
+        assert_eq!(status, 400, "{resp}");
+        assert_eq!(resp, json!({"error": "invalid body"}));
+    }
+    assert_eq!(token_calls(&bird.received_requests().await.unwrap()), 0);
+    assert_eq!(client.poll_status("st-1").await, "pending");
+}
+
+#[tokio::test]
+async fn oversized_callback_body_is_413() {
+    let bird = MockServer::start().await;
+    mount_token_for(&bird, &fake_jwt("st-1"), CPF, "at-1", 0).await;
+    let client = started(&bird).await;
+
+    let padding = "a".repeat(17 * 1024);
+    let body =
+        json!({ "token": fake_jwt("st-1"), "short_token": "st-1", "x": padding }).to_string();
+    let (status, _) = raw_callback(&client.base, "application/json", body.into_bytes()).await;
+    assert_eq!(status, 413);
+    assert_eq!(token_calls(&bird.received_requests().await.unwrap()), 0);
+    assert_eq!(client.poll_status("st-1").await, "pending");
+}
+
+#[tokio::test]
+async fn caller_disconnecting_mid_exchange_does_not_lose_the_approval() {
+    let bird = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/oauth/token"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({
+                    "access_token": "at-1",
+                    "token_type": "Bearer",
+                    "expires_in": 604800,
+                    "username": CPF,
+                    "scope": "signature_session",
+                }))
+                .set_delay(std::time::Duration::from_millis(500)),
+        )
+        .expect(1)
+        .mount(&bird)
+        .await;
+    let client = started(&bird).await;
+
+    // Quem chama desiste antes de o Bird responder ao `oauth/token`.
+    let impatient = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_millis(100))
+        .build()
+        .unwrap();
+    let result = impatient
+        .post(format!("{}/v1/birdid/callback", client.base))
+        .json(&json!({ "token": fake_jwt("st-1"), "short_token": "st-1" }))
+        .send()
+        .await;
+    assert!(result.is_err(), "the caller should have timed out");
+
+    // A troca segue na tarefa própria e grava a aprovação.
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        if client.poll_status("st-1").await == "approved" {
+            break;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "approval was lost");
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    let (status, token) = client.exchange("st-1").await;
+    assert_eq!(status, 200, "{token}");
+    assert_eq!(token["access_token"], "at-1");
+}

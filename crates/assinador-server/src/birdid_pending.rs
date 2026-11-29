@@ -145,7 +145,8 @@ impl BirdIdPendingStore {
             }) => {
                 *slot = status;
                 // O CPF só serve para a troca; não o guardamos além dela
-                // (`take` deixa uma `String` vazia e libera a memória).
+                // (`take` deixa uma `String` vazia e devolve o buffer ao
+                // alocador; os bytes não são zerados, isso exigiria `zeroize`).
                 drop(std::mem::take(cpf));
                 true
             }

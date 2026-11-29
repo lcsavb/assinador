@@ -11,6 +11,7 @@
 use std::sync::Arc;
 
 use assinador::{BirdIdCallback, BirdIdOutcome, BirdIdSigner, SigningError};
+use axum::body::Bytes;
 use axum::extract::{Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -19,7 +20,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::app::AppState;
-use crate::birdid_pending::{BirdIdApproval, BirdIdPendingKind, BirdIdPendingStatus};
+use crate::birdid_pending::{
+    BirdIdApproval, BirdIdPendingKind, BirdIdPendingStatus, BirdIdPendingStore,
+};
 use crate::error::ApiError;
 use crate::safeweb_handlers::DEFAULT_LIFETIME_SECS;
 
@@ -77,16 +80,32 @@ fn callback_error(status: StatusCode, error: &str) -> Response {
     (status, Json(json!({ "error": error }))).into_response()
 }
 
+/// Limite do corpo do callback: o Bird manda só `token` e `short_token`
+/// (o JWT tem no máximo 4096 bytes), então 16 KiB sobra. Acima disso, 413.
+pub const CALLBACK_BODY_LIMIT: usize = 16 * 1024;
+
 /// Chamado pelo Bird ID (sem o token de API). Nesta ordem: corpo coerente,
 /// pendência conhecida (senão nenhuma chamada externa), troca do JWT com o
 /// CPF guardado no `start` e, por fim, gravação do resultado.
-pub async fn callback(
-    State(state): State<AppState>,
-    Json(payload): Json<BirdIdCallback>,
-) -> Response {
+///
+/// O corpo é lido como bytes e interpretado como JSON qualquer que seja o
+/// `Content-Type`: não sabemos qual o Bird envia, e o RX aceita qualquer um.
+pub async fn callback(State(state): State<AppState>, body: Bytes) -> Response {
     let signer = match birdid(&state) {
         Ok(signer) => signer.clone(),
         Err(err) => return err.into_response(),
+    };
+    let payload: BirdIdCallback = match serde_json::from_slice(&body) {
+        Ok(payload) => payload,
+        Err(err) => {
+            // Só o tamanho e a categoria; nunca o corpo (pode trazer o JWT).
+            tracing::warn!(
+                len = body.len(),
+                category = ?err.classify(),
+                "birdid callback: unreadable body"
+            );
+            return callback_error(StatusCode::BAD_REQUEST, "invalid body");
+        }
     };
     let (short_token, token) = match payload.outcome() {
         BirdIdOutcome::Approved { short_token, token } => (short_token, token),
@@ -104,9 +123,36 @@ pub async fn callback(
         return callback_error(StatusCode::NOT_FOUND, "unknown state");
     };
 
+    // A troca e a gravação rodam numa tarefa própria: se quem chamou
+    // desconectar no meio do `oauth/token`, o axum descarta este future, mas
+    // a tarefa continua e o resultado aprovado não se perde.
+    let store = state.birdid_pending.clone();
+    let task = tokio::spawn(async move {
+        exchange_and_resolve(&signer, &store, &short_token, &token, &cpf).await
+    });
+    match task.await {
+        Ok(response) => response,
+        Err(err) => {
+            tracing::error!(
+                panic = err.is_panic(),
+                "birdid callback: exchange task failed"
+            );
+            callback_error(StatusCode::INTERNAL_SERVER_ERROR, "internal error")
+        }
+    }
+}
+
+/// Troca o JWT (com o CPF da pendência) e grava o resultado.
+async fn exchange_and_resolve(
+    signer: &BirdIdSigner,
+    store: &BirdIdPendingStore,
+    short_token: &str,
+    token: &str,
+    cpf: &str,
+) -> Response {
     // Nenhum lock é segurado aqui: `pending_context` devolveu uma cópia do
     // CPF e soltou o `Mutex` antes deste `.await`.
-    let status = match signer.exchange(&token, &cpf).await {
+    let status = match signer.exchange(token, cpf).await {
         Ok(access) => BirdIdPendingStatus::Approved(BirdIdApproval {
             access_token: access.value,
             expires_in: access.expires_in,
@@ -146,7 +192,7 @@ pub async fn callback(
     };
 
     let kind = status.kind();
-    if state.birdid_pending.resolve(&short_token, status) {
+    if store.resolve(short_token, status) {
         tracing::info!(outcome = ?kind, "birdid callback accepted");
         (StatusCode::OK, Json(json!({ "status": "ok" }))).into_response()
     } else {

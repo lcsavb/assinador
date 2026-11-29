@@ -3,7 +3,7 @@
 use assinador::{
     BirdIdConfig, BirdIdSigner, SafeWebConfig, SafeWebSigner, SigningError, VidaasConfig, VidaasSigner,
 };
-use assinador_server::app::{router, AppState};
+use assinador_server::app::{check_birdid_api_token, router, AppState};
 
 /// Lê a configuração de um provedor. Ausente (nenhuma variável definida) vira
 /// `None`; configuração parcial é erro, para não desligar o provedor em silêncio.
@@ -50,6 +50,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .into());
     }
     let api_token = std::env::var("ASSINADOR_API_TOKEN").ok().filter(|t| !t.is_empty());
+    check_birdid_api_token(birdid.is_some(), api_token.as_deref())?;
     tracing::info!(
         vidaas = vidaas.is_some(),
         safeweb = safeweb.is_some(),
