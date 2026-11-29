@@ -14,7 +14,7 @@ pub use adapter::VidaasSigningAdapter;
 pub use client::{TokenGrant, VidaasClient};
 pub use dispatcher::SigningDispatcher;
 pub use config::VidaasConfig;
-pub use error::SigningError;
+pub use error::{Rejection, SigningError};
 pub use pkce::generate_code_verifier;
 pub use safeweb::{CaAuthorization, CaCallback, CaOutcome, SafeWebConfig, SafeWebSigner};
 pub use port::{DocumentSigningError, DocumentSigningPort, SignedDocument, UnsignedDocument};

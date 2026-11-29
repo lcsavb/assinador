@@ -24,3 +24,4 @@ reqwest.workspace = true
 [dev-dependencies]
 tokio.workspace = true
 wiremock.workspace = true
+tracing-subscriber = "0.3"

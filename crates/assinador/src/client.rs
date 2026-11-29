@@ -107,10 +107,7 @@ impl VidaasClient {
             ])
             .send()
             .await
-            .map_err(|e| {
-                tracing::warn!(error = %e, "VIDAAS client token request failed");
-                SigningError::NetworkError
-            })?;
+            .map_err(|e| SigningError::network("client_token", e))?;
 
         if !response.status().is_success() {
             return Err(SigningError::Unauthorized);
@@ -137,16 +134,12 @@ impl VidaasClient {
             })
             .send()
             .await
-            .map_err(|e| {
-                tracing::warn!(error = %e, "VIDAAS user-discovery request failed");
-                SigningError::NetworkError
-            })?;
+            .map_err(|e| SigningError::network("user-discovery", e))?;
 
-        if !response.status().is_success() {
-            return Err(SigningError::BadRequest(format!(
-                "User discovery failed: {}",
-                response.status()
-            )));
+        let status = response.status();
+        if !status.is_success() {
+            let body = response.text().await.unwrap_or_default();
+            return Err(SigningError::rejected("user-discovery", status, body));
         }
         let body: UserDiscoveryResponse = response
             .json()
@@ -176,17 +169,12 @@ impl VidaasClient {
             .bearer_auth(client_token)
             .send()
             .await
-            .map_err(|e| {
-                tracing::warn!(error = %e, "VIDAAS push authorization request failed");
-                SigningError::NetworkError
-            })?;
+            .map_err(|e| SigningError::network("authorize", e))?;
 
-        if !response.status().is_success() {
-            let status = response.status();
-            let body = response.text().await.unwrap_or_else(|_| "Unknown error".to_string());
-            return Err(SigningError::BadRequest(format!(
-                "Push authorization failed: {status} - {body}"
-            )));
+        let status = response.status();
+        if !status.is_success() {
+            let body = response.text().await.unwrap_or_default();
+            return Err(SigningError::rejected("authorize", status, body));
         }
 
         // Resposta em texto: "code=d402d71c-...".
@@ -197,9 +185,7 @@ impl VidaasClient {
         text.strip_prefix("code=")
             .map(|c| c.to_string())
             .ok_or_else(|| {
-                SigningError::BadRequest(format!(
-                    "Invalid response format, expected 'code=...', got: {text}"
-                ))
+                SigningError::BadRequest("Invalid response format, expected 'code=...'".to_string())
             })
     }
 
@@ -213,10 +199,12 @@ impl VidaasClient {
             "{}/valid/api/v1/trusted-services/authentications?code={}",
             self.config.base_url, authorization_code
         );
-        let response = self.client.get(url).send().await.map_err(|e| {
-            tracing::warn!(error = %e, "VIDAAS poll authentication request failed");
-            SigningError::NetworkError
-        })?;
+        let response = self
+            .client
+            .get(url)
+            .send()
+            .await
+            .map_err(|e| SigningError::network("authentications", e))?;
 
         let status = response.status().as_u16();
         match status {
@@ -230,9 +218,11 @@ impl VidaasClient {
                 PollAuthResponse { authorization_token: None, redirect_url: None },
                 status,
             )),
-            _ => Err(SigningError::BadRequest(format!(
-                "Authentication polling failed: {status}"
-            ))),
+            _ => {
+                let http_status = response.status();
+                let body = response.text().await.unwrap_or_default();
+                Err(SigningError::rejected("authentications", http_status, body))
+            }
         }
     }
 
@@ -269,21 +259,12 @@ impl VidaasClient {
             ])
             .send()
             .await
-            .map_err(|e| {
-                tracing::warn!(error = %e, "VIDAAS token exchange request failed");
-                SigningError::NetworkError
-            })?;
+            .map_err(|e| SigningError::network("token", e))?;
 
-        if !response.status().is_success() {
-            let status = response.status();
-            let body = response
-                .text()
-                .await
-                .unwrap_or_else(|_| "Unable to read error response".to_string());
-            tracing::warn!(status = %status, body = %body, "VIDAAS token exchange returned error");
-            return Err(SigningError::BadRequest(format!(
-                "Token exchange failed: {status} - {body}"
-            )));
+        let status = response.status();
+        if !status.is_success() {
+            let body = response.text().await.unwrap_or_default();
+            return Err(SigningError::rejected("token", status, body));
         }
         let token: TokenResponse = response
             .json()
@@ -318,23 +299,16 @@ impl VidaasClient {
             .json(&request)
             .send()
             .await
-            .map_err(|e| {
-                tracing::warn!(error = %e, "VIDAAS signature request failed");
-                SigningError::NetworkError
-            })?;
+            .map_err(|e| SigningError::network("signatures", e))?;
 
         let status = response.status();
         if !status.is_success() {
-            let body = response.text().await.unwrap_or_else(|_| "Unable to read error response".to_string());
-            return Err(SigningError::BadRequest(format!(
-                "Document signature failed: {} (Status: {})",
-                if body.len() < 100 { body } else { "See logs for details".to_string() },
-                status.as_u16()
-            )));
+            let body = response.text().await.unwrap_or_default();
+            return Err(SigningError::rejected("signatures", status, body));
         }
 
         response.json().await.map_err(|e| {
-            tracing::warn!(error = %e, "VIDAAS signature response parse failed");
+            tracing::warn!(error = %e.without_url(), "vidaas signature response parse failed");
             SigningError::BadRequest("Invalid signature response format".to_string())
         })
     }

@@ -4,6 +4,8 @@
 
 use async_trait::async_trait;
 
+use crate::error::Rejection;
+
 /// Documento a ser assinado.
 #[derive(Debug, Clone)]
 pub struct UnsignedDocument {
@@ -25,6 +27,10 @@ pub enum DocumentSigningError {
     InvalidSignedDocument(String),
     NetworkError(String),
     AuthenticationError(String),
+    /// O provedor respondeu com status HTTP de erro. Mesma classe de
+    /// `ProviderError` (não é falha de rede nem de autenticação); separado só
+    /// para expor status e corpo, que fica fora do `Display`.
+    Rejected(Rejection),
 }
 
 impl std::fmt::Display for DocumentSigningError {
@@ -34,6 +40,7 @@ impl std::fmt::Display for DocumentSigningError {
             Self::InvalidSignedDocument(msg) => write!(f, "Invalid signed document: {msg}"),
             Self::NetworkError(msg) => write!(f, "Network error: {msg}"),
             Self::AuthenticationError(msg) => write!(f, "Authentication error: {msg}"),
+            Self::Rejected(rejection) => write!(f, "Signing provider error: {rejection}"),
         }
     }
 }

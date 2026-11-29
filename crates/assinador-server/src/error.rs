@@ -19,7 +19,7 @@ impl ApiError {
             SigningError::NetworkError => (StatusCode::BAD_GATEWAY, "network_error"),
             SigningError::ConfigError(_) => (StatusCode::INTERNAL_SERVER_ERROR, "config_error"),
             SigningError::ValidationError(_) => (StatusCode::UNPROCESSABLE_ENTITY, "validation_error"),
-            SigningError::BadRequest(_) => (StatusCode::BAD_REQUEST, "bad_request"),
+            SigningError::BadRequest(_) | SigningError::Rejected(_) => (StatusCode::BAD_REQUEST, "bad_request"),
         };
         Self { status, code, detail: err.to_string() }
     }
@@ -29,7 +29,9 @@ impl ApiError {
             DocumentSigningError::AuthenticationError(_) => (StatusCode::UNAUTHORIZED, "unauthorized"),
             DocumentSigningError::NetworkError(_) => (StatusCode::BAD_GATEWAY, "network_error"),
             DocumentSigningError::InvalidSignedDocument(_) => (StatusCode::UNPROCESSABLE_ENTITY, "invalid_signed_document"),
-            DocumentSigningError::ProviderError(_) => (StatusCode::BAD_REQUEST, "provider_error"),
+            DocumentSigningError::ProviderError(_) | DocumentSigningError::Rejected(_) => {
+                (StatusCode::BAD_REQUEST, "provider_error")
+            }
         };
         Self { status, code, detail: err.to_string() }
     }

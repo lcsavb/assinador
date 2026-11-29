@@ -96,7 +96,7 @@ impl SafeWebSigner {
         let resp = self.client.authorize_ca(cpf, state).await?;
         let push_dispatched = resp.content.unwrap_or(false);
         if !push_dispatched {
-            tracing::warn!(status = ?resp.status, message = ?resp.message, "safeweb accepted authorize-ca but sent no push");
+            tracing::warn!(status = ?resp.status, "safeweb accepted authorize-ca but sent no push");
         }
         Ok(push_dispatched)
     }
@@ -140,6 +140,7 @@ fn to_doc_err(err: SigningError) -> DocumentSigningError {
     match err {
         SigningError::Unauthorized => DocumentSigningError::AuthenticationError(err.to_string()),
         SigningError::NetworkError => DocumentSigningError::NetworkError(err.to_string()),
+        SigningError::Rejected(rejection) => DocumentSigningError::Rejected(rejection),
         other => DocumentSigningError::ProviderError(other.to_string()),
     }
 }
@@ -268,9 +269,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn other_pwd_authorize_errors_stay_bad_request() {
+    async fn other_pwd_authorize_errors_are_rejected() {
         let err = exchange_with_error_body(400, serde_json::json!({"message": "client inválido"})).await;
-        assert!(matches!(err, SigningError::BadRequest(_)), "{err:?}");
+        assert!(matches!(&err, SigningError::Rejected(r) if r.step == "pwd_authorize" && r.status == 400), "{err:?}");
     }
 
     #[tokio::test]

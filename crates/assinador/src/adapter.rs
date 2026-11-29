@@ -9,6 +9,7 @@ use sha2::Digest;
 use std::sync::Arc;
 
 use crate::client::{DocumentForSignature, SignatureResult, VidaasClient};
+use crate::error::SigningError;
 use crate::port::{DocumentSigningError, DocumentSigningPort, SignedDocument, UnsignedDocument};
 
 pub struct VidaasSigningAdapter {
@@ -82,7 +83,10 @@ impl DocumentSigningPort for VidaasSigningAdapter {
             .client
             .sign_documents(access_token, vidaas_docs)
             .await
-            .map_err(|e| DocumentSigningError::ProviderError(e.to_string()))?;
+            .map_err(|e| match e {
+                SigningError::Rejected(rejection) => DocumentSigningError::Rejected(rejection),
+                other => DocumentSigningError::ProviderError(other.to_string()),
+            })?;
 
         if response.signatures.len() != documents.len() {
             return Err(DocumentSigningError::ProviderError(format!(
