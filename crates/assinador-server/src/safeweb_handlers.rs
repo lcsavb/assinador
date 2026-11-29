@@ -63,7 +63,11 @@ pub async fn callback(
             // Entrada não autenticada: limita o tamanho antes de guardar/logar.
             (state, PendingStatus::Denied { reason: reason.chars().take(100).collect() })
         }
-        CaOutcome::Invalid(why) => {
+        outcome => {
+            let why = match outcome {
+                CaOutcome::Invalid(why) => why,
+                _ => "unsupported outcome",
+            };
             tracing::warn!(why, "safeweb callback: invalid payload");
             return (StatusCode::BAD_REQUEST, Json(json!({ "error": why })));
         }

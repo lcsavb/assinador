@@ -22,6 +22,7 @@ pub struct PushAuthorization {
 
 /// Estado da aprovação push. Quando aprovado, carrega o `authorization_token`
 /// que deve ser trocado pelo access token (NÃO o `code` original do push).
+#[non_exhaustive]
 pub enum Approval {
     Pending,
     Approved { authorization_token: String },

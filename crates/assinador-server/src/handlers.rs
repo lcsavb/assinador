@@ -58,7 +58,8 @@ pub async fn auth_poll(
             status: "approved",
             authorization_token: Some(authorization_token),
         },
-        Approval::Pending => PollResponse { status: "pending", authorization_token: None },
+        // `Pending` e variantes futuras.
+        _ => PollResponse { status: "pending", authorization_token: None },
     };
     Ok(Json(resp))
 }

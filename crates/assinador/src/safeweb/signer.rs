@@ -39,6 +39,7 @@ pub struct CaCallback {
 
 /// Interpretação do callback.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum CaOutcome {
     Approved {
         state: String,

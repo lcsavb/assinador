@@ -8,6 +8,7 @@ pub const SAFEWEB_DEFAULT_BASE_URL: &str =
 
 /// Credenciais, endpoint e URL de callback da SafeWeb.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct SafeWebConfig {
     pub base_url: String,
     pub client_id: String,
@@ -18,6 +19,20 @@ pub struct SafeWebConfig {
 }
 
 impl SafeWebConfig {
+    pub fn new(
+        base_url: impl Into<String>,
+        client_id: impl Into<String>,
+        client_secret: impl Into<String>,
+        callback_url: impl Into<String>,
+    ) -> Self {
+        Self {
+            base_url: base_url.into(),
+            client_id: client_id.into(),
+            client_secret: client_secret.into(),
+            callback_url: callback_url.into(),
+        }
+    }
+
     /// Lê `SAFEWEB_BASE_URL` (opcional), `SAFEWEB_CLIENT_ID`,
     /// `SAFEWEB_CLIENT_SECRET` e `SAFEWEB_CALLBACK_URL` do ambiente.
     pub fn from_env() -> Result<Self, SigningError> {
@@ -25,7 +40,7 @@ impl SafeWebConfig {
             std::env::var(name)
                 .ok()
                 .filter(|v| !v.is_empty())
-                .ok_or_else(|| SigningError::ConfigError(format!("{name} not set")))
+                .ok_or_else(|| SigningError::ConfigError(format!("{name} não definida")))
         };
         let base_url = std::env::var("SAFEWEB_BASE_URL")
             .ok()

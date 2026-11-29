@@ -14,12 +14,7 @@ async fn spawn(state: AppState) -> String {
 fn safeweb_only(base_url: &str) -> AppState {
     AppState::new(
         None,
-        Some(SafeWebSigner::new(SafeWebConfig {
-            base_url: base_url.to_string(),
-            client_id: "cid".into(),
-            client_secret: "sec".into(),
-            callback_url: "https://assinador.example/v1/safeweb/callback".into(),
-        })),
+        Some(SafeWebSigner::new(SafeWebConfig::new(base_url, "cid", "sec", "https://assinador.example/v1/safeweb/callback"))),
     )
 }
 
@@ -104,9 +99,7 @@ async fn callback_with_unknown_state_is_rejected() {
 async fn unconfigured_provider_returns_400() {
     // Servidor só com VIDaaS: rotas SafeWeb e provider=safeweb recusam.
     let state = AppState::new(
-        Some(VidaasSigner::new(VidaasConfig {
-            base_url: "http://unused.invalid".into(), client_id: "c".into(), client_secret: "s".into(),
-        })),
+        Some(VidaasSigner::new(VidaasConfig::new("http://unused.invalid", "c", "s"))),
         None,
     );
     let base = spawn(state).await;

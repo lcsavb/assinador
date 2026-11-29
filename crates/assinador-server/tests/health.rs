@@ -2,11 +2,7 @@ use assinador::{VidaasConfig, VidaasSigner};
 use assinador_server::app::{router, AppState};
 
 async fn spawn(base_url: &str) -> String {
-    let state = AppState::new(Some(VidaasSigner::new(VidaasConfig {
-            base_url: base_url.to_string(),
-            client_id: "c".into(),
-            client_secret: "s".into(),
-        })), None);
+    let state = AppState::new(Some(VidaasSigner::new(VidaasConfig::new(base_url, "c", "s"))), None);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move {
