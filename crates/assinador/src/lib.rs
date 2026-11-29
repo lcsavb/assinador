@@ -13,7 +13,10 @@ pub mod safeweb;
 pub mod signer;
 
 pub use adapter::VidaasSigningAdapter;
-pub use birdid::{BirdIdConfig, BIRDID_DEFAULT_BASE_URL, BIRDID_DEFAULT_PORTAL_URL};
+pub use birdid::{
+    BirdIdAuthorization, BirdIdCallback, BirdIdConfig, BirdIdOutcome, BirdIdSigner,
+    BIRDID_DEFAULT_BASE_URL, BIRDID_DEFAULT_PORTAL_URL,
+};
 pub use client::{TokenGrant, VidaasClient};
 pub use dispatcher::SigningDispatcher;
 pub use config::{VidaasConfig, VIDAAS_DEFAULT_BASE_URL};

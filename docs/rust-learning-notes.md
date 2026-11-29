@@ -1090,3 +1090,72 @@ refuses every attempt to print it.
 `{"status":"N"}` has no `certificates` key. `#[serde(default)]` on
 `certificates: Vec<DiscoveredCertificate>` fills it with `Vec::default()`
 (empty), so "no certificates" is `Ok(vec![])` rather than a parse error.
+
+## Bird ID — Task 10 — `BirdIdSigner` (authorization)
+
+### An enum with data as the result of interpretation
+`BirdIdCallback::outcome` turns an untrusted body into a closed set of cases:
+
+```rust
+pub enum BirdIdOutcome {
+    Approved { short_token: String, token: String },
+    Invalid(&'static str),
+}
+```
+
+Each variant carries exactly what the next step needs: `Approved` holds the
+two strings to correlate and exchange, `Invalid` a fixed reason. The caller
+`match`es and the compiler checks that every case is handled. Because the
+enum is `#[non_exhaustive]`, callers outside the crate must add a `_ =>` arm,
+so a future variant (say, `Denied`) is not a breaking change.
+`Invalid(&'static str)` — not `String` — means the reason is always one of the
+literals in the source, never text copied from the request.
+
+### `let ... else` for early returns
+```rust
+let Some(short_token) = non_empty(self.short_token) else {
+    return BirdIdOutcome::Invalid("missing short_token");
+};
+```
+
+If the pattern matches, `short_token` is bound for the rest of the function;
+otherwise the `else` block runs, and it must diverge (`return`, `panic!`,
+`continue`...). It keeps the happy path flat instead of nesting `match`es.
+`jwt_claims` uses the same idea with a tuple pattern to demand *exactly*
+three parts:
+
+```rust
+let (Some(_header), Some(payload), Some(_signature), None) =
+    (parts.next(), parts.next(), parts.next(), parts.next())
+else {
+    return None;
+};
+```
+
+### Base64 URL-safe without padding
+A JWT is `base64url(header).base64url(payload).base64url(signature)`. The
+URL-safe alphabet uses `-` and `_` instead of `+` and `/`, and JWTs drop the
+trailing `=`. The `base64` crate makes that an explicit engine:
+`URL_SAFE_NO_PAD.decode(...)`. The `?` after `.ok()` turns a decoding error
+into an early `None` from a function returning `Option`.
+
+### Digits only: `chars().filter(char::is_ascii_digit)`
+```rust
+fn digits(s: &str) -> String {
+    s.chars().filter(char::is_ascii_digit).collect()
+}
+```
+
+`char::is_ascii_digit` has signature `fn(&char) -> bool`, exactly what
+`filter` passes (a reference to each item), so the method can be named
+directly instead of writing `|c| c.is_ascii_digit()`. `"123.456.789-09"` and
+`"12345678909"` both become `"12345678909"`. An empty result is rejected
+explicitly: two strings with no digits would otherwise compare equal.
+
+### Why the callback proves nothing by itself
+The callback URL is public and the JWT is HS256 signed with a secret only
+Bird ID has, so `outcome()` decodes the payload **without** checking the
+signature. `Approved` only means "well-formed and coherent". The real proof is
+`exchange`: only Bird ID accepts a genuine JWT on `oauth/token` (a forged one
+gets 401 → `Unauthorized`), and the CPF it returns must match the one we
+started with (`HolderMismatch` otherwise, including when no CPF comes back).
