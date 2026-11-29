@@ -54,7 +54,11 @@ struct OAuthStartRequest<'a> {
 
 /// Resposta de `oauth/start`. Campos desconhecidos (`ws_token`,
 /// `client_name`, `envionment`...) são ignorados.
-#[derive(Debug, Deserialize)]
+///
+/// `Debug` manual: `short_token` (a chave de correlação do callback) e o
+/// `qr_code` (que o contém) aparecem só como tamanho.
+#[derive(Deserialize)]
+#[non_exhaustive]
 pub struct OAuthStartResponse {
     /// Identifica a autorização; vai no QR code e volta no callback.
     pub short_token: String,
@@ -74,6 +78,19 @@ pub struct OAuthStartResponse {
     pub auth_ttl: u32,
 }
 
+impl fmt::Debug for OAuthStartResponse {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OAuthStartResponse")
+            .field("short_token_len", &self.short_token.len())
+            .field("qr_code_len", &self.qr_code.len())
+            .field("challenge", &self.challenge)
+            .field("can_notify", &self.can_notify)
+            .field("notified", &self.notified)
+            .field("auth_ttl", &self.auth_ttl)
+            .finish()
+    }
+}
+
 #[derive(Serialize)]
 struct OAuthNotifyRequest<'a> {
     username: &'a str,
@@ -81,6 +98,7 @@ struct OAuthNotifyRequest<'a> {
 }
 
 #[derive(Debug, Deserialize)]
+#[non_exhaustive]
 pub struct OAuthNotifyResponse {
     #[serde(default)]
     pub notified: bool,
@@ -93,6 +111,7 @@ pub struct OAuthNotifyResponse {
 /// São dois campos, e não um `#[serde(alias)]`, porque com alias uma resposta
 /// que trouxesse os dois nomes falharia com "duplicate field".
 #[derive(Deserialize)]
+#[non_exhaustive]
 pub struct OAuthTokenResponse {
     pub access_token: String,
     pub expires_in: u32,
@@ -123,6 +142,7 @@ const SHA256_OID: &str = "2.16.840.1.101.3.4.2.1";
 /// `Debug` manual: o `alias` tem o formato `NOME:CPF[-n]` e o PEM traz o CPF
 /// no subject, então nenhum dos dois aparece em `{:?}` (nem em logs).
 #[derive(Clone, Deserialize)]
+#[non_exhaustive]
 pub struct DiscoveredCertificate {
     /// Identifica o certificado em `signature` (`certificate_alias`).
     pub alias: String,
@@ -176,6 +196,7 @@ struct SignatureHash<'a> {
 
 /// Assinatura RSA crua (PKCS #1 v1.5) de um hash.
 #[derive(Debug, Deserialize)]
+#[non_exhaustive]
 pub struct RawSignature {
     pub id: String,
     /// Base64.
@@ -1160,5 +1181,21 @@ mod tests {
             client.sign_hashes("at", "A:1", &hashes).await,
             Err(SigningError::NetworkError)
         ));
+    }
+
+    #[test]
+    fn oauth_start_response_debug_hides_short_token_and_qr_code() {
+        let started: OAuthStartResponse = serde_json::from_value(json!({
+            "short_token": "68113334cb92acb46b91b8a3",
+            "qr_code": "birdid://auth-request/68113334cb92acb46b91b8a3?env=bird",
+            "challenge": "42",
+            "auth_ttl": 300,
+        }))
+        .unwrap();
+        let shown = format!("{started:?}");
+        assert!(!shown.contains("68113334cb92acb46b91b8a3"), "{shown}");
+        assert!(!shown.contains("birdid://"), "{shown}");
+        assert!(shown.contains("short_token_len: 24"), "{shown}");
+        assert!(shown.contains("auth_ttl: 300"), "{shown}");
     }
 }

@@ -7,7 +7,8 @@ use crate::error::SigningError;
 /// URL base de produção da API Bird ID (OAuth, certificados e assinatura).
 pub const BIRDID_DEFAULT_BASE_URL: &str = "https://api.birdid.com.br";
 
-/// URL de produção do portal Bird ID (consulta de créditos de assinatura).
+/// URL de produção do portal Bird ID, que serve a autorização por QR code/push:
+/// `oauth/start`, `oauth/notify` e `oauth/token`.
 pub const BIRDID_DEFAULT_PORTAL_URL: &str = "https://portalapi.birdid.com.br";
 
 /// Credenciais, endpoints e URL de callback do Bird ID.

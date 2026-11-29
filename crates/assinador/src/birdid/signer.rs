@@ -18,7 +18,10 @@ use crate::port::{DocumentSigningError, DocumentSigningPort, SignedDocument, Uns
 use crate::signer::AccessToken;
 
 /// Autorização iniciada: o que mostrar ao titular.
-#[derive(Debug, Clone)]
+///
+/// `Debug` manual: `short_token` (a chave de correlação do callback) e o
+/// `qr_code` (que o contém) aparecem só como tamanho.
+#[derive(Clone)]
 #[non_exhaustive]
 pub struct BirdIdAuthorization {
     /// Identifica a autorização; volta no callback.
@@ -31,6 +34,18 @@ pub struct BirdIdAuthorization {
     pub auth_ttl: u32,
     /// `true` se o Bird ID enviou push ao app do titular.
     pub push_dispatched: bool,
+}
+
+impl std::fmt::Debug for BirdIdAuthorization {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BirdIdAuthorization")
+            .field("short_token_len", &self.short_token.len())
+            .field("qr_code_len", &self.qr_code.len())
+            .field("challenge", &self.challenge)
+            .field("auth_ttl", &self.auth_ttl)
+            .field("push_dispatched", &self.push_dispatched)
+            .finish()
+    }
 }
 
 /// Corpo que o Bird ID envia ao `callback_url`. Sem `Debug`: carrega o JWT.
@@ -1400,5 +1415,21 @@ mod signing_tests {
             "http://cb",
         ));
         assert_eq!(signer.provider_name(), "BirdID");
+    }
+
+    #[test]
+    fn authorization_debug_hides_short_token_and_qr_code() {
+        let auth = BirdIdAuthorization {
+            short_token: "68113334cb92acb46b91b8a3".into(),
+            qr_code: "birdid://auth-request/68113334cb92acb46b91b8a3?env=bird".into(),
+            challenge: "42".into(),
+            auth_ttl: 300,
+            push_dispatched: false,
+        };
+        let shown = format!("{auth:?}");
+        assert!(!shown.contains("68113334cb92acb46b91b8a3"), "{shown}");
+        assert!(!shown.contains("birdid://"), "{shown}");
+        assert!(shown.contains("short_token_len: 24"), "{shown}");
+        assert!(shown.contains("challenge: \"42\""), "{shown}");
     }
 }
