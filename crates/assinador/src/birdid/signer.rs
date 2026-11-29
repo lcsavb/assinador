@@ -753,7 +753,9 @@ mod signing_tests {
 
     use super::*;
     use crate::error::tests::capture_logs;
-    use crate::pades::test_support::{sample_pdf, sign_hash_with_test_key, test_certificate};
+    use crate::pades::test_support::{
+        sample_pdf, sample_pdf_xref_stream, sign_hash_with_test_key, test_certificate,
+    };
     use crate::pades::verify_integrity;
 
     const VALID_PEM: &str = include_str!("../../tests/fixtures/test-signer.cert.pem");
@@ -969,11 +971,20 @@ mod signing_tests {
         };
         mount_bird(&server, bird, 1).await;
 
+        // Conteúdos diferentes → hashes diferentes: com hashes iguais, trocar
+        // a ordem não mudaria nada e um casamento por posição passaria.
+        let b = UnsignedDocument {
+            id: "b".into(),
+            alias: "b.pdf".into(),
+            pdf_bytes: sample_pdf_xref_stream(),
+        };
         let signed = signer_for(&server)
-            .sign_documents("at", vec![doc("a"), doc("b")])
+            .sign_documents("at", vec![doc("a"), b])
             .await
             .unwrap();
         assert_signed_by_test_key(&signed, &["a", "b"]);
+        let body = signature_body(&server).await;
+        assert_ne!(body["hashes"][0]["hash"], body["hashes"][1]["hash"]);
     }
 
     // Review Focus 4
