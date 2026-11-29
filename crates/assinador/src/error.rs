@@ -5,6 +5,7 @@ use std::fmt;
 use thiserror::Error;
 
 #[derive(Debug, Clone, Error)]
+#[non_exhaustive]
 pub enum SigningError {
     #[error("Erro de configuração da assinatura: {0}")]
     ConfigError(String),

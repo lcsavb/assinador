@@ -22,6 +22,7 @@ pub struct SignedDocument {
 }
 
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub enum DocumentSigningError {
     ProviderError(String),
     InvalidSignedDocument(String),
@@ -40,7 +41,7 @@ impl std::fmt::Display for DocumentSigningError {
             Self::InvalidSignedDocument(msg) => write!(f, "Invalid signed document: {msg}"),
             Self::NetworkError(msg) => write!(f, "Network error: {msg}"),
             Self::AuthenticationError(msg) => write!(f, "Authentication error: {msg}"),
-            Self::Rejected(rejection) => write!(f, "Signing provider error: {rejection}"),
+            Self::Rejected(rejection) => write!(f, "{rejection}"),
         }
     }
 }

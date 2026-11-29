@@ -233,7 +233,7 @@ mod tests {
         let err = adapter_for(&server).sign_documents("at", one_pdf()).await.unwrap_err();
         let DocumentSigningError::Rejected(rejection) = &err else { panic!("{err:?}") };
         assert_eq!(rejection.body, "titular 98765432100");
-        assert_eq!(err.to_string(), "Signing provider error: Provedor de assinatura recusou signatures (HTTP 400)");
+        assert_eq!(err.to_string(), "Provedor de assinatura recusou signatures (HTTP 400)");
         assert!(!format!("{err:?}").contains("98765432100"));
     }
 }

@@ -357,7 +357,7 @@ mod tests {
             assert_eq!((rejection.status, rejection.body.as_str()), (500, REJECTION_BODY));
             assert_eq!(
                 err.to_string(),
-                format!("Signing provider error: Provedor de assinatura recusou pades-signature/{step} (HTTP 500)")
+                format!("Provedor de assinatura recusou pades-signature/{step} (HTTP 500)")
             );
             for text in [format!("{err:?}"), logs] {
                 assert!(!text.contains("98765432100"), "{step}: {text}");
