@@ -56,6 +56,13 @@ async fn assinar(pdf_bytes: Vec<u8>) -> Result<Vec<u8>, Box<dyn std::error::Erro
 client_id, client_secret)` (`SafeWebConfig::new` leva também a `callback_url`).
 As URLs de produção são `VIDAAS_DEFAULT_BASE_URL` e `SAFEWEB_DEFAULT_BASE_URL`.
 
+Como obter as credenciais:
+[VIDaaS](https://github.com/lcsavb/assinador#cadastro-da-aplicação-no-valid-psc) ·
+[SafeWeb](https://github.com/lcsavb/assinador#cadastro-da-aplicação-na-safeweb)
+(cadastro em [admin-safeid.safeweb.com.br](https://admin-safeid.safeweb.com.br/cadastro);
+requer um certificado em nuvem SafeID). Mudanças de cada versão no
+[CHANGELOG](https://github.com/lcsavb/assinador/blob/master/CHANGELOG.md).
+
 ## TLS
 
 A feature padrão `rustls` usa rustls (aws-lc-rs) e valida os certificados
