@@ -43,7 +43,7 @@ assine seguindo o [passo a passo](#2-assine-um-documento-passo-a-passo).
    - [Assinando com SafeWeb](#assinando-com-safeweb)
    - [Assinando com Bird ID](#assinando-com-bird-id)
    - [Pela biblioteca (Rust)](#pela-biblioteca)
-3. Referência
+3. [Referência](#3-referência)
    - [Como funciona (a API HTTP)](#como-funciona-a-api-http)
    - [Variáveis de ambiente](#variáveis-de-ambiente)
    - [Desenvolvimento](#desenvolvimento)
@@ -58,7 +58,7 @@ dá o `client_id` e o `client_secret`. Cadastre só os provedores que for usar.
 | Provedor | O titular assina no app | Cadastro | Callback público? |
 |---|---|---|---|
 | VIDaaS (Valid PSC) | VIDaaS | `POST /v0/oauth/application` (via `curl`) | não (push) |
-| SafeWeb | SafeID | painel admin-safeid.safeweb.com.br | sim (`/v1/safeweb/callback`) |
+| SafeWeb | SafeID | painel [admin-safeid.safeweb.com.br](https://admin-safeid.safeweb.com.br) | sim (`/v1/safeweb/callback`) |
 | Bird ID (Soluti) | Bird ID | `POST /v0/oauth/application` (via `curl`) | sim (`/v1/birdid/callback`) |
 
 > ⚠️ Em todos: `client_id`/`client_secret` são credenciais: **nunca** comite
@@ -410,9 +410,10 @@ comportamento real:
 3. **Inicie** a autorização (`POST .../auth/start` com o CPF do titular).
 4. **O titular aprova no celular**: push no app VIDaaS, push no app SafeID ou
    QR code no app Bird ID.
-5. **Consulte** a aprovação por poll (`GET .../auth/poll`) até `approved`.
+5. **Consulte** a aprovação por poll (`GET .../auth/poll`) até `approved`
+   (ou `denied`/`expired`).
 6. **Troque** pelo access token (`POST .../auth/exchange`).
-7. **Assine** (`POST /v1/sign`, com `provider`): o PDF vai e volta em base64.
+7. **Assine** (`POST /v1/sign`, com `provider` (`vidaas` é o padrão)): o PDF vai e volta em base64.
 8. **Valide** o PDF assinado em https://validar.iti.gov.br.
 
 As rotas exatas de cada provedor estão em
@@ -478,12 +479,18 @@ por poll.
    > que **gera um PDF de teste** automaticamente (não precisa ter um PDF à mão):
    > `python3 scripts/smoke_test.py <CPF>`.
 
+   Se o servidor tiver `ASSINADOR_API_TOKEN`, envie
+   `Authorization: Bearer <token>` em todas as chamadas (no script, passe
+   `headers={"Authorization": f"Bearer {API_TOKEN}"}` em cada `requests.*`;
+   no `smoke_test.py`, use `--token <ASSINADOR_API_TOKEN>`).
+
 4. Valide o `assinado.pdf` em https://validar.iti.gov.br.
 
 Pontos importantes:
 
-- O **token do passo 3 vale ~7 dias**. Numa aplicação real, guarde-o e pule
-  direto para o passo 4 nas próximas assinaturas até expirar.
+- O token do `exchange` (passo 3 do script) **vale ~7 dias**. Numa aplicação
+  real, guarde-o e pule direto para a assinatura (`/v1/sign`) nas próximas
+  assinaturas até expirar.
 - Dá para assinar **vários PDFs de uma vez**: mande mais objetos em `documents`;
   voltam casados pelo `id`.
 - Precisa de metadados no PDF (ex.: campos ICP-Brasil)? Injete-os **antes** de
@@ -546,7 +553,7 @@ Pontos importantes (rotas em [Rotas da SafeWeb](#rotas-da-safeweb)):
   `unauthorized` indica credenciais da aplicação recusadas, não erro de senha.
 - `lifetime` é a validade do token em segundos (padrão e máximo para pessoa
   física: 7 dias). O `identifier_ca` vale até `expiration_date` (por padrão, a
-  validade do certificado): guarde-o e repita só o passo 3 quando o token
+  validade do certificado): guarde-o e repita só o `exchange` quando o token
   expirar, sem novo push.
 - A assinatura é PAdES AD-RB sem carimbo visível, um documento por vez.
 - O resultado do callback é entregue **uma vez** no poll; depois o `state`
@@ -652,8 +659,9 @@ Pontos importantes:
 ### Pela biblioteca (Rust)
 
 Quem prefere Rust pode usar o crate `assinador` direto, sem o servidor HTTP.
-O uso de `VidaasSigner` e `SafeWebSigner` (e o exemplo completo de
-`BirdIdSigner`) está em [`crates/assinador/README.md`](crates/assinador/README.md).
+O exemplo da `VidaasSigner`, o resumo do fluxo da `SafeWebSigner` e o exemplo
+completo da `BirdIdSigner` estão em
+[`crates/assinador/README.md`](crates/assinador/README.md).
 As credenciais são as mesmas da [seção 1](#1-cadastre-sua-aplicação-em-cada-provedor).
 
 #### Bird ID na biblioteca
@@ -708,7 +716,7 @@ PDF de teste (ou `--pdf in.pdf`), confere a assinatura e grava o arquivo. Para
 homologação, defina também `BIRDID_BASE_URL` e `BIRDID_PORTAL_URL` (as duas
 juntas). As conferências externas das amostras PAdES (qpdf, pdfsig,
 `openssl cms -verify`) estão em [`scripts/check_pades.sh`](scripts/check_pades.sh).
-Valide o arquivo gravado em https://validar.iti.gov.br.
+Valide o arquivo gravado em https://validar.iti.gov.br (só em produção).
 
 | Variável (`BirdIdConfig::from_env`; as mesmas no servidor) | Obrigatória | Default |
 |---|---|---|
@@ -722,19 +730,24 @@ Valide o arquivo gravado em https://validar.iti.gov.br.
 
 ---
 
-## Como funciona (a API HTTP)
+## 3. Referência
+
+Rotas, erros, variáveis de ambiente e desenvolvimento.
+
+### Como funciona (a API HTTP)
 
 Um provedor com configuração **parcial** (ex.: `SAFEWEB_CLIENT_ID` sem
 `SAFEWEB_CALLBACK_URL`, ou só uma de `BIRDID_BASE_URL`/`BIRDID_PORTAL_URL`) impede o servidor de subir, em vez de desligá-lo em
 silêncio. Com `ASSINADOR_API_TOKEN` definido, envie
-`Authorization: Bearer <token>` em todas as chamadas.
+`Authorization: Bearer <token>` em todas as chamadas (menos `/health` e os
+callbacks).
 
 `/v1/sign` aceita `provider` (`"vidaas"`, padrão, `"safeweb"` ou `"birdid"`). Um provedor
 sem variáveis configuradas responde 400 `provider_not_configured`.
 
 Há também `GET /health`.
 
-### Rotas da VIDaaS
+#### Rotas da VIDaaS
 
 | Passo | Requisição | Resposta |
 |---|---|---|
@@ -746,7 +759,7 @@ Há também `GET /health`.
 > ⚠️ No passo 3, troque o **`authorization_token`** que veio do *poll* (passo 2) —
 > não o `code` do passo 1 (esse só serve para consultar a aprovação).
 
-### Rotas da SafeWeb
+#### Rotas da SafeWeb
 
 | Passo | Requisição | Resposta |
 |---|---|---|
@@ -756,7 +769,7 @@ Há também `GET /health`.
 | 3 | `POST /v1/safeweb/auth/exchange` `{cpf, identifier_ca, cert_password, lifetime?}` | `{access_token, expires_in}` |
 | 4 | `POST /v1/sign` `{provider:"safeweb", access_token, documents:[...]}` | `{signed:[{id, pdf_base64}]}` |
 
-### Rotas do Bird ID
+#### Rotas do Bird ID
 
 | Passo | Requisição | Resposta |
 |---|---|---|
@@ -787,10 +800,11 @@ Respostas do callback (para quem depura o túnel; o Bird ID é quem as recebe):
 | 401 | `{"error":"token rejected"}` | o Bird ID recusou o JWT (401, 403 ou outro 4xx); a autorização continua pendente |
 | 404 | `{"error":"unknown state"}` | `short_token` desconhecido, expirado ou já resolvido (antes da troca não há chamada ao Bird ID) |
 | 502 | `{"error":"provider unavailable"}` | falha de rede, 5xx ou 429 do Bird ID, ou resposta de token ilegível; a autorização continua pendente |
+| 500 | `{"error":"internal error"}` | falha interna inesperada ao trocar o JWT (a tarefa de troca abortou) |
 | 413 | texto puro | corpo maior que 16 KiB (o callback real tem poucos KiB) |
 | outros | `{"error":"provider_not_configured", ...}` (400) | Bird ID desligado neste servidor |
 
-### Erros
+#### Erros
 
 Erros voltam como `{ "error": "<código>", "detail": "<mensagem em português>" }`.
 O `detail` **nunca** repete o corpo da resposta do provedor (pode conter dados
@@ -814,9 +828,7 @@ do titular); traz só o passo e o status, ex.:
 | 429 | `too_many_pending` | limite de autorizações SafeWeb ou Bird ID simultâneas |
 | 502 | `network_error` | provedor inacessível (falha de rede) |
 
----
-
-## Variáveis de ambiente
+### Variáveis de ambiente
 
 | Variável | Obrigatória | Default | Uso |
 |---|---|---|---|
@@ -835,9 +847,7 @@ do titular); traz só o passo e o status, ex.:
 | `ASSINADOR_API_TOKEN` | para Bird ID (nos demais, opcional) | — | com Bird ID configurado, o servidor não sobe sem ele; se definido, exigido como `Authorization: Bearer <token>` em todas as rotas, menos `/health`, `/v1/safeweb/callback` e `/v1/birdid/callback` |
 | `ASSINADOR_BIND` | não | `0.0.0.0:8080` | endereço de escuta do servidor |
 
----
-
-## Desenvolvimento
+### Desenvolvimento
 
 ```bash
 cargo test     # suíte completa (lib + integração HTTP, sem rede real)
