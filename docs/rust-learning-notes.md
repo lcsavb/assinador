@@ -954,3 +954,44 @@ for byte (PKCS#1 v1.5 has no randomness). It is a `fn`, not a `const`:
 the dictionary it stores borrows from `doc`, and the `'a` tells the compiler
 that `found` can't outlive the document. A depth limit guards against `/Kids`
 cycles in hostile PDFs.
+
+## Bird ID — Task 7 — `BirdIdConfig`
+
+### `impl Into<String>` in constructors
+`BirdIdConfig::new(api_base_url: impl Into<String>, ..)` accepts a `&str`
+literal, a `String`, or anything else convertible, and calls `.into()` once
+inside. Callers write `BirdIdConfig::new(BIRDID_DEFAULT_BASE_URL, .., "cid", ..)`
+without sprinkling `.to_string()`; a caller that already owns a `String`
+moves it in without a copy.
+
+### Closures capturing the environment
+`from_lookup` builds two small helpers out of closures:
+
+```rust
+let optional = |name: &str| get(name).filter(|v| !v.is_empty());
+let required = |name: &str| {
+    optional(name).ok_or_else(|| SigningError::ConfigError(format!("{name} não definida")))
+};
+```
+
+`optional` *captures* `get` (borrowed), and `required` captures `optional`.
+No struct, no extra parameters — the closures carry their context with them.
+`from_env` is then a one-liner, `Self::from_lookup(|name| std::env::var(name).ok())`,
+and the tests pass `|name| vars.get(name).map(|v| v.to_string())` over a
+`HashMap`. That is dependency injection with a closure: the tests never touch
+the process environment (which is global and shared between parallel tests).
+
+### Why a partial configuration is an error
+The two URLs travel together: `match (optional("BIRDID_BASE_URL"), optional("BIRDID_PORTAL_URL"))`
+has four arms — `(None, None)` means production, `(Some, Some)` means
+homologation, and the two mixed arms return a `ConfigError` naming the
+missing variable. Silently filling the gap with the production default would
+mix a homologation API with the production portal: a wrong setup that looks
+like it works. Matching on a tuple makes all four cases visible and the
+compiler checks none is forgotten.
+
+### A manual `Debug` to hide the secret
+`#[derive(Debug)]` would print `client_secret`, and configs end up in logs.
+`impl fmt::Debug for BirdIdConfig` uses `f.debug_struct("BirdIdConfig")`
+with `.field("client_secret", &"***")`, keeping the usual `{:?}` shape
+without the secret.

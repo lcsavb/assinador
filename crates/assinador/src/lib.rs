@@ -1,6 +1,7 @@
 //! Assinatura digital de PDFs via VIDaaS e SafeWeb (ICP-Brasil).
 
 pub mod adapter;
+pub mod birdid;
 pub mod client;
 pub mod config;
 pub mod dispatcher;
@@ -12,6 +13,7 @@ pub mod safeweb;
 pub mod signer;
 
 pub use adapter::VidaasSigningAdapter;
+pub use birdid::{BirdIdConfig, BIRDID_DEFAULT_BASE_URL, BIRDID_DEFAULT_PORTAL_URL};
 pub use client::{TokenGrant, VidaasClient};
 pub use dispatcher::SigningDispatcher;
 pub use config::{VidaasConfig, VIDAAS_DEFAULT_BASE_URL};
