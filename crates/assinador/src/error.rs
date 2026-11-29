@@ -144,7 +144,9 @@ pub(crate) mod tests {
     async fn network_error_never_carries_the_url() {
         // Porta fechada: a conexão falha e o erro do reqwest traz a URL inteira.
         let url = "http://127.0.0.1:1/v0/oauth/authorize?client_id=cid-secreto&login_hint=12345678900";
-        let reqwest_err = reqwest::get(url).await.unwrap_err();
+        // Sem proxy: um HTTP_PROXY no ambiente responderia no lugar da porta.
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let reqwest_err = client.get(url).send().await.unwrap_err();
         let (err, logs) = capture_logs(async { SigningError::network("authorize", reqwest_err) }).await;
         assert!(logs.contains("authorize"), "{logs}");
         for text in [err.to_string(), format!("{err:?}"), logs] {

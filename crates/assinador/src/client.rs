@@ -533,6 +533,48 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn client_token_request_has_exact_form() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v0/oauth/client_token"))
+            .and(header("content-type", "application/x-www-form-urlencoded"))
+            .and(body_string("grant_type=client_credentials&client_id=cid&client_secret=secret"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "access_token": "ct", "token_type": "Bearer", "expires_in": 3600
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/v0/oauth/authorize"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("code=abc"))
+            .mount(&server)
+            .await;
+
+        let client = VidaasClient::new(config_for(&server));
+        client.create_push_authorization("12345678900", "verifier", 3600).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn poll_request_has_exact_path_and_query() {
+        let server = MockServer::start().await;
+        Mock::given(wiremock::matchers::any())
+            .respond_with(ResponseTemplate::new(304))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let client = VidaasClient::new(config_for(&server));
+        client.poll_authentication("abc-123").await.unwrap();
+
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(requests[0].method.as_str(), "GET");
+        assert_eq!(requests[0].url.path(), "/valid/api/v1/trusted-services/authentications");
+        assert_eq!(requests[0].url.query(), Some("code=abc-123"));
+        assert!(!requests[0].headers.contains_key("authorization"));
+    }
+
     async fn client_token_failing_with(status: u16) -> SigningError {
         let server = MockServer::start().await;
         Mock::given(method("POST"))

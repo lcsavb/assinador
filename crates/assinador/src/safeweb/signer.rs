@@ -170,7 +170,7 @@ impl DocumentSigningPort for SafeWebSigner {
 mod tests {
     use super::*;
     use crate::error::tests::capture_logs;
-    use wiremock::matchers::{body_json, body_partial_json, header, method, path};
+    use wiremock::matchers::{body_json, header, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     fn signer_for(server: &MockServer) -> SafeWebSigner {
@@ -198,13 +198,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn authorize_ca_request_has_exact_body() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/authorize-ca"))
+            .and(header("content-type", "application/json"))
+            .and(body_json(serde_json::json!({
+                "client_id": "cid",
+                "login_hint": "12345678900",
+                "redirect_uri": "https://app.example/cb",
+                "state": "st-1"
+            })))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"status": 200, "content": false})))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let dispatched = signer_for(&server).authorize_with_state("12345678900", "st-1").await.unwrap();
+        assert!(!dispatched);
+    }
+
+    #[tokio::test]
     async fn begin_authorization_sends_callback_and_reports_push() {
         let server = MockServer::start().await;
         Mock::given(method("POST"))
             .and(path("/authorize-ca"))
-            .and(body_partial_json(serde_json::json!({
-                "client_id": "cid", "login_hint": "12345678900", "redirect_uri": "https://app.example/cb"
-            })))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"status": 200, "content": true})))
             .mount(&server)
             .await;
@@ -219,16 +236,25 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn exchange_concatenates_identifier_and_password() {
+    async fn pwd_authorize_request_has_exact_body() {
         let server = MockServer::start().await;
         Mock::given(method("POST"))
             .and(path("/pwd_authorize"))
-            .and(body_partial_json(serde_json::json!({
-                "grant_type": "password", "username": "123", "password": "ICA1234", "scope": "signature_session", "lifetime": 3600
+            .and(header("content-type", "application/json"))
+            // A senha é identifierCA + senha do certificado.
+            .and(body_json(serde_json::json!({
+                "grant_type": "password",
+                "client_id": "cid",
+                "client_secret": "sec",
+                "username": "123",
+                "password": "ICA1234",
+                "lifetime": 3600,
+                "scope": "signature_session"
             })))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
                 "access_token": "tok", "token_type": "Bearer", "expires_in": 3600
             })))
+            .expect(1)
             .mount(&server)
             .await;
         let token = signer_for(&server).exchange("123", "ICA", "1234", 3600).await.unwrap();
