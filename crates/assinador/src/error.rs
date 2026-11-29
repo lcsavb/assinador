@@ -81,41 +81,58 @@ impl SigningError {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use std::cell::RefCell;
     use std::io::Write;
-    use std::sync::{Arc, Mutex};
+    use std::sync::Once;
 
     use tracing_subscriber::filter::Targets;
     use tracing_subscriber::layer::SubscriberExt;
 
     use super::*;
 
-    /// Grava os logs emitidos (nesta thread) enquanto `f` roda.
-    pub(crate) async fn capture_logs<F: std::future::Future>(f: F) -> (F::Output, String) {
-        #[derive(Clone, Default)]
-        struct Buf(Arc<Mutex<Vec<u8>>>);
-        impl Write for Buf {
-            fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
-                self.0.lock().unwrap().extend_from_slice(data);
-                Ok(data.len())
-            }
-            fn flush(&mut self) -> std::io::Result<()> {
-                Ok(())
-            }
+    thread_local! {
+        /// Buffer da captura em andamento nesta thread (`None` = descarta).
+        static CAPTURE: RefCell<Option<Vec<u8>>> = const { RefCell::new(None) };
+    }
+
+    /// Escreve no buffer da thread atual, se houver captura em andamento.
+    struct ThreadBuf;
+    impl Write for ThreadBuf {
+        fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+            CAPTURE.with(|c| {
+                if let Some(buf) = c.borrow_mut().as_mut() {
+                    buf.extend_from_slice(data);
+                }
+            });
+            Ok(data.len())
         }
-        let buf = Buf::default();
-        let writer = buf.clone();
-        // Só os logs deste crate: os de hyper/reqwest dependem do filtro de
-        // quem consome.
-        let subscriber = tracing_subscriber::fmt()
-            .with_max_level(tracing::Level::TRACE)
-            .with_ansi(false)
-            .with_writer(move || writer.clone())
-            .finish()
-            .with(Targets::new().with_target("assinador", tracing::Level::TRACE));
-        let _guard = tracing::subscriber::set_default(subscriber);
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// Grava os logs emitidos (nesta thread) enquanto `f` roda.
+    ///
+    /// Um subscriber **global**, instalado uma vez: com `set_default` por teste,
+    /// os testes em paralelo recalculam o cache de interest e o nível máximo
+    /// globais do `tracing` e, às vezes, um evento capturado se perdia.
+    pub(crate) async fn capture_logs<F: std::future::Future>(f: F) -> (F::Output, String) {
+        static INIT: Once = Once::new();
+        INIT.call_once(|| {
+            // Só os logs deste crate: os de hyper/reqwest dependem do filtro de
+            // quem consome.
+            let subscriber = tracing_subscriber::fmt()
+                .with_max_level(tracing::Level::TRACE)
+                .with_ansi(false)
+                .with_writer(|| ThreadBuf)
+                .finish()
+                .with(Targets::new().with_target("assinador", tracing::Level::TRACE));
+            tracing::subscriber::set_global_default(subscriber).unwrap();
+        });
+        CAPTURE.with(|c| *c.borrow_mut() = Some(Vec::new()));
         let out = f.await;
-        let logs = String::from_utf8(buf.0.lock().unwrap().clone()).unwrap();
-        (out, logs)
+        let logs = CAPTURE.with(|c| c.borrow_mut().take()).unwrap_or_default();
+        (out, String::from_utf8(logs).unwrap())
     }
 
     #[test]
