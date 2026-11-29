@@ -20,7 +20,7 @@ Você está no repositório do RX (`/home/lucas/code/rx`, actix + Leptos). Objet
 - **Créditos:** o Bird ID cobra créditos do titular. Sem créditos, a assinatura falha com `DocumentSigningError::InsufficientCredits`. Mostre ao médico uma mensagem clara: créditos vencidos ou insuficientes no Bird ID, com orientação para recarregar no app ou site do Bird ID.
 
 ## Configuração (já existe no `.env` do RX; não leia nem imprima os valores)
-`BIRDID_BASE_URL`, `BIRDID_PORTAL_URL`, `BIRDID_CLIENT_ID`, `BIRDID_CLIENT_SECRET`, `BIRDID_CALLBACK_URL`. Hoje estão em homologação, com o callback no ngrok (`https://exorable-alysa-starlessly.ngrok-free.dev/api/v1/birdid/callback`); produção está comentada (callback `https://rx.med.br/api/v1/birdid/callback`). Bird ID desligado = variáveis ausentes, como na SafeWeb. Acrescente o bloco comentado ao `.env.example`. O túnel ngrok hoje aponta para a porta 3000; confirme com o usuário em que porta o RX de desenvolvimento roda.
+`BIRDID_BASE_URL`, `BIRDID_PORTAL_URL`, `BIRDID_CLIENT_ID`, `BIRDID_CLIENT_SECRET`, `BIRDID_CALLBACK_URL`. Hoje estão em homologação, com o callback no ngrok (`https://<host>/api/v1/birdid/callback`); produção está comentada (callback `https://rx.med.br/api/v1/birdid/callback`). Bird ID desligado = variáveis ausentes, como na SafeWeb. Acrescente o bloco comentado ao `.env.example`. O túnel ngrok hoje aponta para a porta 3000; confirme com o usuário em que porta o RX de desenvolvimento roda.
 
 ## Lista de trabalho (seção 13 da spec, detalhada)
 1. Porta + adaptador de autorização do Bird ID, ao lado de `safeweb_authorization.rs`; leitura das `BIRDID_*` no bootstrap.

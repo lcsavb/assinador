@@ -61,8 +61,8 @@ autorização e o access token.
 
 ```rust
 use assinador::{
-    BirdIdCallback, BirdIdConfig, BirdIdOutcome, BirdIdSigner, DocumentSigningPort,
-    UnsignedDocument,
+    AccessToken, BirdIdCallback, BirdIdConfig, BirdIdOutcome, BirdIdSigner,
+    DocumentSigningPort, SigningError, UnsignedDocument,
 };
 
 // BIRDID_CLIENT_ID, BIRDID_CLIENT_SECRET, BIRDID_CALLBACK_URL e, para
@@ -72,35 +72,79 @@ let signer = BirdIdSigner::new(BirdIdConfig::from_env()?);
 // 1. abre a autorização, pedindo um token de 7 dias
 let auth = signer.begin_authorization("12345678900", 604800).await?;
 // mostre auth.qr_code como QR code e auth.challenge (o titular confere o
-// número no app); guarde auth.short_token → CPF de quem iniciou.
+// número no app); guarde a pendência auth.short_token → CPF de quem iniciou.
+pendentes.insert(auth.short_token.clone(), "12345678900".to_owned());
 
-// 2. no handler do callback (POST no BIRDID_CALLBACK_URL), com o corpo JSON:
-let callback: BirdIdCallback = serde_json::from_slice(&body)?;
-let access = match callback.outcome() {
-    BirdIdOutcome::Approved { short_token, token } => {
-        // CPF guardado no passo 1 para este short_token, nunca do callback
-        let cpf = pendentes.remove(&short_token).ok_or("autorização desconhecida")?;
-        // confere que o titular autenticado é esse CPF (senão HolderMismatch)
-        signer.exchange(&token, &cpf).await?
+// 2. handler do callback (POST no BIRDID_CALLBACK_URL). Devolve o status HTTP.
+//    `Pendentes` é o seu armazenamento short_token → CPF (TTL de 5 a 10 min);
+//    `get` devolve uma cópia do CPF.
+async fn birdid_callback(signer: &BirdIdSigner, pendentes: &Pendentes, body: &[u8]) -> u16 {
+    let Ok(callback) = serde_json::from_slice::<BirdIdCallback>(body) else {
+        return 400;
+    };
+    let (short_token, token) = match callback.outcome() {
+        BirdIdOutcome::Approved { short_token, token } => (short_token, token),
+        // corpo incoerente: 400, sem mexer em nenhuma pendência
+        _ => return 400,
+    };
+    // CPF guardado no passo 1 para este short_token, nunca do callback.
+    // Só consulta (`get`): a pendência ainda não é removida.
+    let Some(cpf) = pendentes.get(&short_token) else {
+        return 200; // desconhecido ou já resolvido: não chama o Bird ID
+    };
+    // `exchange` prova o JWT e confere que o titular é esse CPF.
+    // Erros vão para o log (o `Display` não traz JWT, token nem CPF) e
+    // nunca são ecoados na resposta.
+    match signer.exchange(&token, &cpf).await {
+        Ok(access) => {
+            // access.value vale access.expires_in segundos; guarde-o.
+            pendentes.remove(&short_token);
+            guardar_token(access);
+            200
+        }
+        Err(SigningError::HolderMismatch) => {
+            // outra pessoa escaneou: encerra a pendência como recusada
+            pendentes.remove(&short_token);
+            200
+        }
+        Err(err @ SigningError::Unauthorized(_)) => {
+            // JWT falso ou expirado: a pendência CONTINUA pendente, porque o
+            // callback verdadeiro ainda pode chegar
+            tracing::warn!(error = %err, "birdid exchange rejeitado");
+            401
+        }
+        Err(err) => {
+            // rede, provedor: mantém a pendência
+            tracing::warn!(error = %err, "birdid exchange falhou");
+            502
+        }
     }
-    // corpo incoerente: ignore (responda 200 mesmo assim)
-    _ => return Ok(()),
-};
-// access.value vale access.expires_in segundos; guarde-o.
+}
 
 // 3. assina: escolhe o certificado válido da conta, pede ao Bird ID as
 //    assinaturas dos hashes numa chamada só, monta o PAdES localmente e
 //    confere cada assinatura antes de devolver o PDF.
-let signed = signer
-    .sign_documents(
-        &access.value,
-        vec![UnsignedDocument { id: "doc-1".into(), alias: "receita".into(), pdf_bytes }],
-    )
-    .await?;
+async fn assinar(
+    signer: &BirdIdSigner,
+    access: &AccessToken,
+    pdf_bytes: Vec<u8>,
+) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    let mut signed = signer
+        .sign_documents(
+            &access.value,
+            vec![UnsignedDocument { id: "doc-1".into(), alias: "receita".into(), pdf_bytes }],
+        )
+        .await?;
+    Ok(signed.remove(0).signed_pdf_bytes)
+}
 ```
 
 Pontos importantes:
 
+- Remova a pendência só quando o `exchange` terminar com `Ok` ou
+  `HolderMismatch`. Removê-la antes deixaria um callback forjado (JWT falso,
+  `short_token` copiado do QR) queimar a autorização verdadeira. O primeiro
+  resultado vence; callbacks repetidos caem no `200` de "desconhecido".
 - `BirdIdOutcome::Approved` só diz que o corpo é coerente (o `shortToken` do
   JWT bate com o `short_token`); a assinatura do JWT não é verificável. Quem
   prova o JWT é o `exchange`.

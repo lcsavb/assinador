@@ -771,8 +771,8 @@ Valid (seção 5.1): mesma lista de atributos, mesmo OID e mesmo hash de políti
 ## 13. Versão e próximos passos no RX
 
 **Versão 0.4.0**, com entrada no `CHANGELOG.md`: novo provedor, módulo `pades`,
-três variantes novas de erro, MSRV 1.88, `PendingStore` genérico no servidor (não é
-API pública do crate), dependências novas. **A tag e a publicação no crates.io
+três variantes novas de erro, MSRV 1.88, ~~`PendingStore` genérico no servidor (não é
+API pública do crate)~~, dependências novas. **A tag e a publicação no crates.io
 ficam fora do plano**: o lançamento é decidido depois, pelo usuário.
 
 *Como entregue:* a 0.4.0 é só da biblioteca. O servidor ficou de fora por
