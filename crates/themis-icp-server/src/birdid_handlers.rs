@@ -10,7 +10,7 @@
 
 use std::sync::Arc;
 
-use assinador::{BirdIdCallback, BirdIdOutcome, BirdIdSigner, SigningError};
+use themis_icp::{BirdIdCallback, BirdIdOutcome, BirdIdSigner, SigningError};
 use axum::body::Bytes;
 use axum::extract::{Query, State};
 use axum::http::StatusCode;

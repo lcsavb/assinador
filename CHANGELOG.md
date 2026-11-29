@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.5.0 — Themis
+
+O projeto passou a se chamar **Themis**. Só nomes mudaram: VIDaaS, SafeWeb e
+Bird ID funcionam igual (rotas, JSON, textos de erro da API e assinaturas
+são os mesmos da 0.4.1).
+
+- Biblioteca: crate **`themis-icp`** 0.5.0 (caminho Rust `themis_icp`), no
+  lugar do `assinador` (que fica no crates.io na 0.4.0, sem versões novas).
+  Para migrar sem mexer no código:
+  `assinador = { package = "themis-icp", version = "0.5" }`; ou troque os
+  `use assinador::...` por `use themis_icp::...`.
+- Servidor: pacote e binário **`themis-icp-server`** 0.5.0 (antes
+  `assinador-server`). O tarball do release passa a ser
+  `themis-icp-server-<tag>-x86_64-linux-musl.tar.gz`.
+- Imagem Docker: **`ghcr.io/lcsavb/themis`** (`:v0.5.0`, `:latest`). A
+  `ghcr.io/lcsavb/assinador` não recebe tags novas.
+- Variáveis de ambiente: **`THEMIS_API_TOKEN`** e **`THEMIS_BIND`**. Os nomes
+  antigos `ASSINADOR_API_TOKEN` e `ASSINADOR_BIND` continuam valendo como
+  alternativa (o novo tem prioridade) e geram um aviso de descontinuação no
+  log ao subir. A checagem do Bird ID aceita qualquer um dos dois nomes do
+  token. As demais (`VIDAAS_*`, `SAFEWEB_*`, `BIRDID_*`) não mudam.
+- Logs: o alvo do `tracing` da biblioteca passa de `assinador` para
+  `themis_icp` (ajuste filtros como `RUST_LOG`).
+- Repositório: [github.com/lcsavb/themis](https://github.com/lcsavb/themis).
+
 ## assinador-server 0.4.1
 
 Versão só do **servidor HTTP** (`assinador-server`), que passa a ter o Bird
@@ -127,7 +152,7 @@ não mudou nesta versão; o Bird ID chegou a ele no `assinador-server` 0.4.1
   devolvida pelo provedor); a chave privada fica no PSC.
 
 Passo a passo de migração em
-[`crates/assinador/README.md`](crates/assinador/README.md#migração-de-03-para-04).
+[`crates/themis-icp/README.md`](crates/themis-icp/README.md#migração-de-03-para-04).
 
 ## 0.3.0
 
@@ -173,4 +198,4 @@ Versão com mudanças incompatíveis na biblioteca e no servidor HTTP.
 - `rust-version = "1.86"`.
 
 Passo a passo de migração em
-[`crates/assinador/README.md`](crates/assinador/README.md#migração-de-02-para-03).
+[`crates/themis-icp/README.md`](crates/themis-icp/README.md#migração-de-02-para-03).

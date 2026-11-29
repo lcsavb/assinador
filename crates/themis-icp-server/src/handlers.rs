@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use assinador::{Approval, DocumentSigningPort, UnsignedDocument, VidaasSigner};
+use themis_icp::{Approval, DocumentSigningPort, UnsignedDocument, VidaasSigner};
 use axum::extract::{Query, State};
 use axum::Json;
 use base64::Engine;

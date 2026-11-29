@@ -1,5 +1,5 @@
-use assinador::{VidaasConfig, VidaasSigner};
-use assinador_server::app::{router, AppState};
+use themis_icp::{VidaasConfig, VidaasSigner};
+use themis_icp_server::app::{router, AppState};
 
 async fn spawn(base_url: &str) -> String {
     let state = AppState::new(Some(VidaasSigner::new(VidaasConfig::new(base_url, "c", "s"))), None);

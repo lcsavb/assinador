@@ -1,4 +1,17 @@
-# assinador (lib)
+# themis-icp (lib)
+
+Biblioteca do **Themis**: assinatura digital ICP-Brasil (PAdES) de PDFs via
+VIDaaS, SafeWeb e Bird ID — antes publicada como `assinador` (veja
+[Migração de `assinador` para `themis-icp`](#migração-de-assinador-para-themis-icp)).
+O nome vem de Têmis (Θέμις), a titânide grega da lei e dos acordos justos,
+guardiã dos juramentos que davam validade aos pactos. Código e documentação
+completa em
+[github.com/lcsavb/themis](https://github.com/lcsavb/themis).
+
+```toml
+[dependencies]
+themis-icp = "0.5"
+```
 
 Biblioteca Rust para assinatura digital de PDFs via VIDaaS, SafeWeb ou Bird ID
 (ICP-Brasil). O exemplo abaixo é o da VIDaaS; a `SafeWebSigner` segue o fluxo
@@ -12,7 +25,7 @@ token) → `sign_documents` (assina os PDFs). A biblioteca **não** injeta metad
 no PDF nem armazena o token — isso é responsabilidade do chamador.
 
 ```rust
-use assinador::{
+use themis_icp::{
     VidaasConfig, VidaasSigner, Approval, DocumentSigningPort, UnsignedDocument,
 };
 
@@ -60,7 +73,7 @@ pública na sua aplicação), assim como guardar o CPF de quem iniciou cada
 autorização e o access token.
 
 ```rust
-use assinador::{
+use themis_icp::{
     AccessToken, BirdIdCallback, BirdIdConfig, BirdIdOutcome, BirdIdSigner,
     DocumentSigningPort, SigningError, UnsignedDocument,
 };
@@ -160,7 +173,7 @@ Pontos importantes:
   reconhecem esse `SubFilter` e mostram "tipo desconhecido"; confira com
   [validar.iti.gov.br](https://validar.iti.gov.br) ou com `openssl cms -verify`.
 
-Teste ao vivo, sem servidor: `cargo run -p assinador --example birdid_live --
+Teste ao vivo, sem servidor: `cargo run -p themis-icp --example birdid_live --
 <CPF>` sobe um listener mínimo para o callback (exponha com `ngrok http 8089`),
 assina um PDF de teste e grava `signed-birdid.pdf`. Detalhes no cabeçalho de
 [`examples/birdid_live.rs`](examples/birdid_live.rs).
@@ -173,8 +186,8 @@ prepara o PDF, monta os atributos assinados com a política AD-RB da ICP-Brasil,
 confere cada assinatura com a chave pública do certificado e embute o CMS:
 
 ```rust
-use assinador::pades::{self, HashRequest, PadesProfile, RawHashSigner, SignerCertificate};
-use assinador::DocumentSigningError;
+use themis_icp::pades::{self, HashRequest, PadesProfile, RawHashSigner, SignerCertificate};
+use themis_icp::DocumentSigningError;
 
 struct MeuPsc { /* cliente HTTP, token */ }
 
@@ -191,7 +204,7 @@ let signed = pades::sign_documents(
     &MeuPsc { /* ... */ }, &cert, &PadesProfile::ICP_BRASIL_AD_RB,
     std::time::SystemTime::now(), documentos,
 ).await?;
-let relatorio = assinador::verify_integrity(&signed[0].signed_pdf_bytes)?;
+let relatorio = themis_icp::verify_integrity(&signed[0].signed_pdf_bytes)?;
 ```
 
 `PadesProfile::ETSI_CADES_AD_RB` grava `/ETSI.CAdES.detached` com a mesma
@@ -209,13 +222,13 @@ callback_url)`; produção: `BIRDID_DEFAULT_BASE_URL` e
 `BIRDID_DEFAULT_PORTAL_URL`.
 
 Como obter as credenciais:
-[VIDaaS](https://github.com/lcsavb/assinador#cadastro-da-aplicação-no-valid-psc) ·
-[SafeWeb](https://github.com/lcsavb/assinador#cadastro-da-aplicação-na-safeweb)
+[VIDaaS](https://github.com/lcsavb/themis#cadastro-da-aplicação-no-valid-psc) ·
+[SafeWeb](https://github.com/lcsavb/themis#cadastro-da-aplicação-na-safeweb)
 (cadastro em [admin-safeid.safeweb.com.br](https://admin-safeid.safeweb.com.br/cadastro);
 requer um certificado em nuvem SafeID) ·
-[Bird ID](https://github.com/lcsavb/assinador#cadastro-da-aplicação-no-bird-id)
+[Bird ID](https://github.com/lcsavb/themis#cadastro-da-aplicação-no-bird-id)
 (cadastro aberto pela API). Mudanças de cada versão no
-[CHANGELOG](https://github.com/lcsavb/assinador/blob/master/CHANGELOG.md).
+[CHANGELOG](https://github.com/lcsavb/themis/blob/master/CHANGELOG.md).
 
 ## TLS
 
@@ -254,6 +267,27 @@ entrada ilegível, criptografado ou não suportado pelo módulo `pades`).
 O corpo pode trazer dados do titular: fica fora do `Display` e do `Debug`, e a
 biblioteca não o registra em log (registra passo, status e tamanho, em `warn`).
 Se quiser registrá-lo, mascare antes. Os `Display` são mensagens em português.
+
+## Migração de `assinador` para `themis-icp`
+
+Da 0.4 (`assinador`) para a 0.5 (`themis-icp`) só o nome mudou; a API e o
+comportamento são os mesmos. O crate
+`assinador` continua no crates.io na 0.4.0, mas as versões novas saem como
+`themis-icp`. Duas formas de migrar:
+
+- Trocar o caminho de importação: `themis-icp = "0.5"` no `Cargo.toml` e
+  `use themis_icp::...` no lugar de `use assinador::...`.
+- Manter o código como está, renomeando a dependência no `Cargo.toml`:
+
+  ```toml
+  assinador = { package = "themis-icp", version = "0.5" }
+  ```
+
+  O pacote baixado é o `themis-icp`, mas no código ele continua se chamando
+  `assinador`.
+
+O alvo dos logs (`tracing`) passa a ser `themis_icp` (antes `assinador`):
+ajuste filtros como `RUST_LOG=assinador=debug` para `RUST_LOG=themis_icp=debug`.
 
 ## Migração de 0.3 para 0.4
 

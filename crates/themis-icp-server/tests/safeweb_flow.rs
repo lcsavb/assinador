@@ -1,5 +1,5 @@
-use assinador::{SafeWebConfig, SafeWebSigner, VidaasConfig, VidaasSigner};
-use assinador_server::app::{router, AppState};
+use themis_icp::{SafeWebConfig, SafeWebSigner, VidaasConfig, VidaasSigner};
+use themis_icp_server::app::{router, AppState};
 use base64::Engine;
 use wiremock::matchers::{body_partial_json, header, method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -14,7 +14,7 @@ async fn spawn(state: AppState) -> String {
 fn safeweb_only(base_url: &str) -> AppState {
     AppState::new(
         None,
-        Some(SafeWebSigner::new(SafeWebConfig::new(base_url, "cid", "sec", "https://assinador.example/v1/safeweb/callback"))),
+        Some(SafeWebSigner::new(SafeWebConfig::new(base_url, "cid", "sec", "https://themis.example/v1/safeweb/callback"))),
     )
 }
 

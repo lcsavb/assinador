@@ -1,9 +1,9 @@
 //! Fluxo Bird ID no servidor: start → callback (com a troca do JWT) → poll →
 //! exchange → `/v1/sign`, contra um Bird simulado com wiremock.
 
-use assinador::{BirdIdConfig, BirdIdSigner};
-use assinador_server::app::{router, AppState};
-use assinador_server::birdid_pending::BirdIdPendingStore;
+use themis_icp::{BirdIdConfig, BirdIdSigner};
+use themis_icp_server::app::{router, AppState};
+use themis_icp_server::birdid_pending::BirdIdPendingStore;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine;
 use rsa::pkcs1v15::SigningKey;
@@ -19,11 +19,11 @@ use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
 const CPF: &str = "12345678909";
 const TEST_CERT_PEM: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/../assinador/tests/fixtures/test-signer.cert.pem"
+    "/../themis-icp/tests/fixtures/test-signer.cert.pem"
 ));
 const TEST_KEY_PK8: &[u8] = include_bytes!(concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/../assinador/tests/fixtures/test-signer.key.pk8"
+    "/../themis-icp/tests/fixtures/test-signer.key.pk8"
 ));
 const DISCOVERY: &str = "/v0/oauth/certificate-discovery";
 const SIGNATURE: &str = "/v0/oauth/signature";
@@ -43,7 +43,7 @@ fn birdid_only(base_url: &str) -> AppState {
         base_url,
         "cid",
         "sec",
-        "https://assinador.example/v1/birdid/callback",
+        "https://themis.example/v1/birdid/callback",
     )))
 }
 
@@ -349,7 +349,7 @@ async fn start_callback_poll_exchange_sign_round_trip() {
     let pdf = STANDARD
         .decode(signed["signed"][0]["pdf_base64"].as_str().unwrap())
         .unwrap();
-    let report = assinador::verify_integrity(&pdf).unwrap();
+    let report = themis_icp::verify_integrity(&pdf).unwrap();
     assert_eq!(report.sub_filter, "PBAD.PAdES");
 }
 

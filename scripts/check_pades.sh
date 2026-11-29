@@ -4,7 +4,7 @@
 # Uso: scripts/check_pades.sh <dir>
 #
 # <dir> deve ter etsi.pdf e icp-brasil.pdf, gravados por
-#   PADES_SAMPLES_DIR=<dir> cargo test -p assinador --test pades_samples
+#   PADES_SAMPLES_DIR=<dir> cargo test -p themis-icp --test pades_samples
 #
 # - etsi.pdf: qpdf --check e pdfsig (exige "Signature is Valid" e
 #   "Total document signed").

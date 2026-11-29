@@ -1,4 +1,8 @@
-# Rust Learning Notes — building `assinador`
+# Rust Learning Notes — building Themis
+
+> Written while the project was still called `assinador`; crate names and
+> paths below were updated to `themis-icp` / `themis-icp-server` (see the last
+> section on renaming a crate).
 
 Running notes captured while building this crate, one section per implementation
 task. The goal is to learn Rust through real code, so each section explains the
@@ -49,7 +53,7 @@ forces you to handle every variant — error handling is exhaustive, not hopeful
 ### Module wiring
 - `pub mod config;` → "there is a file `config.rs`; expose it as a module."
 - `pub use config::VidaasConfig;` → re-export at crate root, so users write
-  `assinador::VidaasConfig`.
+  `themis_icp::VidaasConfig`.
 - `use crate::error::SigningError;` → import; `crate::` is this crate's root.
 
 ### `#[cfg(test)] mod tests`
@@ -458,7 +462,7 @@ the enum variant carries no data you need to inspect.
 
 ## Part 1 complete
 
-The `assinador` library crate is done: config, errors, PKCE, the low-level
+The `themis-icp` library crate is done: config, errors, PKCE, the low-level
 `VidaasClient`, the `DocumentSigningPort` trait + adapter + dispatcher, and the
 `VidaasSigner` facade — **18 tests, all green, zero clippy warnings.** Next:
 Part 2 wraps this in an axum HTTP microservice.
@@ -470,18 +474,18 @@ Part 2 wraps this in an axum HTTP microservice.
 ### Binary vs library crate (and why we have both)
 A binary crate has `fn main()` and runs; a library crate is imported by others.
 **Integration tests in `tests/` compile as separate crates that can only import a
-crate's _library_, not its binary.** So `assinador-server` declares both targets
+crate's _library_, not its binary.** So `themis-icp-server` declares both targets
 in `Cargo.toml`:
 ```toml
 [lib]
-name = "assinador_server"   # note: underscores — crate names can't have dashes
+name = "themis_icp_server"   # note: underscores — crate names can't have dashes
 path = "src/lib.rs"
 [[bin]]
-name = "assinador-server"
+name = "themis-icp-server"
 path = "src/main.rs"
 ```
 `main.rs` stays a thin shell (read env → build state → serve); all real logic
-lives in the lib so tests can reach it via `use assinador_server::app::...`.
+lives in the lib so tests can reach it via `use themis_icp_server::app::...`.
 
 ### Shared state with `#[derive(Clone)]`
 ```rust
@@ -599,7 +603,7 @@ tests where defining a full response struct would be overkill — in production
 code you'd usually deserialize into a typed struct instead.
 
 ### `cargo test` filtering: names, not files
-`cargo test -p assinador-server auth_flow` filters by **test function name**, so
+`cargo test -p themis-icp-server auth_flow` filters by **test function name**, so
 it matched nothing (the function is `start_poll_exchange_round_trip`). To run a
 whole integration-test file, use `--test auth_flow` (the file/target name). Bare
 `cargo test` runs everything across the workspace.
@@ -693,7 +697,7 @@ fields after the outer header), i.e. the *internal* hash, which differs from the
 SHA-256 of the whole file published on the LPA list.
 
 ### TDD: RED is "doesn't compile"
-The first `cargo test -p assinador pades::policy` failed with
+The first `cargo test -p themis-icp pades::policy` failed with
 `E0425: cannot find value PA_PADES_AD_RB_V1_3` — in Rust, a missing item is a
 compile error, which counts as the failing step before writing the constant.
 
@@ -1259,11 +1263,11 @@ verification in `assemble` refuses it.
 ## Bird ID — Task 14 — The live example (`examples/birdid_live.rs`)
 
 ### Cargo examples
-A file in `crates/assinador/examples/` is a small program that uses the crate
-**as an outside user would**: it only sees the public API (`use assinador::...`),
+A file in `crates/themis-icp/examples/` is a small program that uses the crate
+**as an outside user would**: it only sees the public API (`use themis_icp::...`),
 and it may use the crate's normal dependencies *and* its dev-dependencies
 (`tokio`, `tracing-subscriber`). Run it with
-`cargo run -p assinador --example birdid_live -- <args>`; everything after `--`
+`cargo run -p themis-icp --example birdid_live -- <args>`; everything after `--`
 goes to the program. `cargo test` and `cargo clippy --all-targets` compile it, so
 it cannot silently rot, but it never runs in CI (it needs the real Bird ID).
 
@@ -1300,7 +1304,7 @@ extension traits, which must be imported (`use tokio::io::{...}`) for the
 methods to exist. The example reads until the blank line (`\r\n\r\n`), takes
 `Content-Length` from the headers, reads that many body bytes and answers with
 a fixed `HTTP/1.1 200 OK` + `Connection: close`. That is enough for one webhook;
-a real service uses axum (as `assinador-server` does). The listener is bound
+a real service uses axum (as `themis-icp-server` does). The listener is bound
 **before** `begin_authorization`, so a fast callback cannot arrive at a closed
 port.
 
@@ -1354,7 +1358,7 @@ So the PAdES built locally by the `pades` module, with `/SubFilter
 
 ### Semver before 1.0 and `#[non_exhaustive]`
 Cargo treats `0.x` versions specially: `0.3 → 0.4` is a *breaking* bump
-(`assinador = "0.3"` will not pick up 0.4.0), while `0.4.0 → 0.4.1` is
+(a requirement of `"0.3"` will not pick up 0.4.0), while `0.4.0 → 0.4.1` is
 compatible. We bumped the minor because the MSRV went up and the public enums
 gained variants. Adding a variant is normally breaking (an exhaustive `match`
 stops compiling), but `SigningError` and `DocumentSigningError` were already
@@ -1382,10 +1386,10 @@ cargo update -p aes --precise 0.9.2   # rust-version 1.85
 `cargo update`: it would silently undo the pin.
 
 ### Bumping the version only changes the lockfile entry
-Changing `version = "0.4.0"` in `crates/assinador/Cargo.toml` updates the
+Changing `version = "0.4.0"` in `crates/themis-icp/Cargo.toml` updates the
 crate's own entry in `Cargo.lock` the next time Cargo resolves (any `cargo
 build`/`metadata`), without touching the other entries. The server depends on
-the library by `path = "../assinador"` with no version requirement, so it needs
+the library by `path = "../themis-icp"` with no version requirement, so it needs
 no change. No git tag and no `cargo publish` were done: releasing is a separate
 decision.
 
@@ -1450,3 +1454,46 @@ our token.
 the old one, freeing its buffer; `cpf.clear()` would keep the allocation.
 Freed is not wiped: the bytes stay in memory until the allocator reuses them
 (os bytes não são zerados; isso exigiria `zeroize`).
+
+## Renaming a crate (`assinador` → `themis-icp`)
+
+A crate published on crates.io **cannot be renamed**: the name is the
+package's identity, and `assinador 0.4.0` stays there forever. "Renaming" means
+publishing a **new** package (`themis-icp`) and pointing users to it. Because
+the import path changes (`use assinador::...` → `use themis_icp::...`), the new
+package starts at 0.5.0, a breaking bump under 0.x semver, even though no
+function changed.
+
+Two names are involved and Cargo converts between them:
+- the **package name** (`themis-icp`, in `[package] name`, on crates.io, in
+  `cargo test -p themis-icp`) may contain dashes;
+- the **crate name** used in Rust code (`themis_icp`) cannot, so Cargo turns
+  each `-` into `_`. The same happens to the server: package
+  `themis-icp-server`, lib `themis_icp_server`, and the integration test
+  macro `env!("CARGO_BIN_EXE_themis-icp-server")` uses the *binary* name
+  (dashes kept).
+
+A dependent can keep its old code with **`package =` aliasing**:
+```toml
+[dependencies]
+assinador = { package = "themis-icp", version = "0.5" }
+```
+The key on the left (`assinador`) is the name the crate gets **inside this
+project** (`use assinador::...`); `package` says which crates.io package to
+download. Aliasing is local to the dependent: the library itself does not
+know about it. It also helps when two versions of one crate are needed side
+by side (`old = { package = "x", version = "1" }`, `new = { package = "x",
+version = "2" }`).
+
+Things that silently depend on the old name and need checking on a rename:
+- `tracing` targets default to the module path, so a log filter like
+  `Targets::new().with_target("assinador", ...)` or `RUST_LOG=assinador=debug`
+  stops matching and logs just disappear (no error). The test helper that
+  captures logs had to switch to `"themis_icp"`.
+- Environment variables are part of the deployment contract. The server
+  reads `THEMIS_API_TOKEN` first and falls back to `ASSINADOR_API_TOKEN`
+  (with a warning), so existing deployments keep working. The lookup takes
+  the source as a closure (`impl Fn(&str) -> Option<String>`), so a unit test
+  can feed a fake environment instead of mutating the process's real one
+  (`std::env::set_var` is `unsafe` since edition 2024 because other threads,
+  such as parallel tests, may be reading it).

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Live smoke test: drive the assinador HTTP microservice from Python.
+"""Live smoke test: drive the Themis HTTP microservice from Python.
 
 Generates a minimal valid PDF, then runs the full flow of a provider against a
-running assinador-server:  start -> poll (until approved on phone) -> exchange -> sign.
+running themis-icp-server:  start -> poll (until approved on phone) -> exchange -> sign.
 
   vidaas (default): push notification in the VIDaaS app.
   birdid:           QR code scanned in the Bird ID app; the server receives
@@ -234,12 +234,12 @@ def main() -> int:
     ap.add_argument("--base", default="http://localhost:8080")
     ap.add_argument("--out", default="signed.pdf")
     ap.add_argument("--timeout", type=int, default=180, help="seconds to wait for approval")
-    ap.add_argument("--token", help="ASSINADOR_API_TOKEN, sent as Authorization: Bearer")
+    ap.add_argument("--token", help="THEMIS_API_TOKEN (or legacy ASSINADOR_API_TOKEN), sent as Authorization: Bearer")
     args = ap.parse_args()
 
     base = args.base.rstrip("/")
     headers = {"Authorization": f"Bearer {args.token}"} if args.token else {}
-    pdf = build_minimal_pdf("Teste de assinatura - assinador")
+    pdf = build_minimal_pdf("Teste de assinatura - Themis")
     print(f"PDF de teste: {len(pdf)} bytes")
 
     if args.provider == "birdid":
