@@ -16,8 +16,11 @@ da SafeWeb está em [Assinando com SafeWeb](#assinando-com-safeweb) e o cadastro
 em [Cadastro da aplicação na SafeWeb](#cadastro-da-aplicação-na-safeweb).
 
 > 🆕 **0.4.0** traz o **Bird ID** (Soluti), por enquanto **só na biblioteca**:
-> o servidor HTTP continua com VIDaaS e SafeWeb. Veja
-> [Assinando com Bird ID](#assinando-com-bird-id-biblioteca).
+> o servidor HTTP (imagem Docker) continua com VIDaaS e SafeWeb. Veja
+> [Assinando com Bird ID](#assinando-com-bird-id-biblioteca). As assinaturas
+> geradas foram aprovadas no validador do ITI (Assinatura Eletrônica
+> Qualificada). Bird ID no servidor está no backlog:
+> [`docs/backlog/2026-11-29-birdid-no-servidor-docker.md`](docs/backlog/2026-11-29-birdid-no-servidor-docker.md).
 >
 > **0.3.0** muda o contrato da API (biblioteca e HTTP). Veja o
 > [CHANGELOG](CHANGELOG.md) antes de atualizar.
