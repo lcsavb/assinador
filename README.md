@@ -2,7 +2,7 @@
 
 Assinatura digital de PDFs via **VIDaaS** ou **SafeWeb** (ICP-Brasil).
 
-- `crates/assinador` — biblioteca Rust (`VidaasSigner`).
+- `crates/assinador` — biblioteca Rust (`VidaasSigner`, `SafeWebSigner`).
 - `crates/assinador-server` — microserviço HTTP que expõe a assinatura para
   **qualquer linguagem** (você fala HTTP/JSON, não Rust).
 

@@ -1,6 +1,9 @@
 # assinador (lib)
 
-Biblioteca Rust para assinatura digital de PDFs via VIDaaS (ICP-Brasil).
+Biblioteca Rust para assinatura digital de PDFs via VIDaaS ou SafeWeb
+(ICP-Brasil). O exemplo abaixo é o da VIDaaS; a `SafeWebSigner` segue o fluxo
+de Certificado de Atributo (`begin_authorization` → callback → `exchange`) e
+assina pela mesma `DocumentSigningPort`.
 
 A `VidaasSigner` orquestra o fluxo completo: `begin_authorization` (dispara o
 push) → `poll` (aguarda a aprovação no celular) → `exchange` (obtém o access
@@ -53,6 +56,13 @@ async fn assinar(pdf_bytes: Vec<u8>) -> Result<Vec<u8>, Box<dyn std::error::Erro
 
 ## Multi-provedor
 
-A trait `DocumentSigningPort` abstrai a assinatura; `VidaasSigner` a implementa.
-`SigningDispatcher` roteia por nome de provedor — espaço para um futuro provedor
-(ex.: SafeWeb) sem mudar o código chamador.
+A trait `DocumentSigningPort` abstrai a assinatura; `VidaasSigner` e
+`SafeWebSigner` a implementam. `SigningDispatcher` roteia por nome de provedor
+(`"vidaas"` ou `"safeweb"`).
+
+## Erros
+
+Uma resposta HTTP de erro do provedor chega como `SigningError::Rejected` (ou
+`DocumentSigningError::Rejected`, na assinatura) com `step`, `status` e `body`.
+O corpo pode trazer dados do titular: fica fora do `Display` e do `Debug`, e a
+biblioteca não o registra em log. Se quiser registrá-lo, mascare antes.
