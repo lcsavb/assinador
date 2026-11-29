@@ -9,6 +9,7 @@ documentation = "https://docs.rs/assinador"
 readme = "README.md"
 keywords = ["vidaas", "safeweb", "icp-brasil", "pdf", "pades"]
 categories = ["api-bindings", "cryptography"]
+rust-version = "1.86"
 
 [dependencies]
 serde.workspace = true
@@ -20,6 +21,13 @@ base64.workspace = true
 sha2.workspace = true
 rand.workspace = true
 reqwest.workspace = true
+
+[features]
+default = ["rustls"]
+# TLS do reqwest: rustls (aws-lc-rs) com as raízes do sistema operacional.
+rustls = ["reqwest/rustls"]
+# Alternativa: TLS nativo da plataforma (OpenSSL no Linux).
+native-tls = ["reqwest/native-tls"]
 
 [dev-dependencies]
 tokio.workspace = true
