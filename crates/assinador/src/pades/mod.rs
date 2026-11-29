@@ -1,6 +1,9 @@
 //! PAdES (PDF Advanced Electronic Signatures) no perfil AD-RB da ICP-Brasil.
 
+mod cert;
 pub mod policy;
+
+pub use cert::SignerCertificate;
 
 /// Erros ao preparar, montar ou conferir uma assinatura PAdES.
 #[derive(Debug, Clone, thiserror::Error)]

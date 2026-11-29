@@ -696,3 +696,46 @@ SHA-256 of the whole file published on the LPA list.
 The first `cargo test -p assinador pades::policy` failed with
 `E0425: cannot find value PA_PADES_AD_RB_V1_3` — in Rust, a missing item is a
 compile error, which counts as the failing step before writing the constant.
+
+## Bird ID — Task 2 — `SignerCertificate`
+
+### PEM × DER
+DER is the binary ASN.1 encoding of the certificate; PEM is the same bytes in
+base64 between `-----BEGIN CERTIFICATE-----` / `-----END CERTIFICATE-----` lines,
+so it survives JSON and e-mail. `from_pem` finds the **first** BEGIN…END block
+(a provider may send the whole chain), decodes it with `der::pem::decode_vec`
+and hands the bytes to `from_der`. The test `parses_pem_and_keeps_the_original_der`
+decodes the base64 "by hand" and compares.
+
+### Constructors that return `Result`
+`pub fn from_der(der: &[u8]) -> Result<Self, PadesError>` — Rust has no
+"constructor that throws": a fallible constructor is just an associated function
+returning `Result`. The `?` operator plus `map_err` turns the library's error
+into our `PadesError::InvalidCertificate(String)`:
+`Certificate::from_der(der).map_err(|e| invalid(&format!("DER malformado: {e}")))?`.
+(`TryFrom<&[u8]>` would be the trait-based alternative; named functions read
+better when there are two input formats.)
+
+### Keeping the original bytes
+`struct SignerCertificate { der: Vec<u8>, parsed: Certificate }` stores both.
+The CMS signature hashes the certificate (`signingCertificateV2`) and embeds it;
+both must be the exact bytes the CA issued. Re-encoding the parsed struct is
+*usually* identical (test `parsed_matches_the_kept_der`), but "usually" is not
+good enough for a hash.
+
+### `SystemTime`
+`validity.not_after.to_system_time()` converts the ASN.1 time (UTCTime before
+2050, GeneralizedTime after — our test cert ends in 2126) into
+`std::time::SystemTime`, which supports `<=` and `+ Duration`. `is_valid_at`
+includes both ends, as RFC 5280 says.
+
+### Manual `Debug` to keep the CPF out of logs
+The subject CN is `NOME:CPF`. A `#[derive(Debug)]` would print it, so
+`impl fmt::Debug for SignerCertificate` prints only `der_len` and `not_after`
+and ends with `finish_non_exhaustive()` (renders `..`, signalling hidden
+fields). The test `debug_hides_the_subject_and_its_cpf` guards it.
+
+### Temporary `allow(dead_code)`
+`#[cfg_attr(not(test), allow(dead_code))]` on `parsed()` silences "never used"
+only in the non-test build, until Task 6 uses it; `cfg_attr(cond, attr)` applies
+`attr` only when `cond` holds.
